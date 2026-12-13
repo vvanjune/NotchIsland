@@ -114,15 +114,15 @@ extension StabilityTests {
 }
 
 extension StabilityTests {
-    func testOnlyMusicTrimsBottomWithoutMovingTop() async {
+    func testAllExpandedTabsShareUniformHeightWithoutMovingTop() async {
         let model = IslandViewModel()
         let full = model.geometry.openSize
         for tab in NotchTab.allCases {
             model.open(tab: tab)
             let size = model.currentIslandSize
             XCTAssertEqual(size.width, full.width)
-            XCTAssertEqual(size.height, full.height - (tab == .music ? 6 : 0))
-            XCTAssertEqual(size.height - model.expandedBottomInset, full.height - 16)
+            XCTAssertEqual(size.height, full.height)
+            XCTAssertEqual(model.expandedBottomInset, 16)
             XCTAssertEqual(model.currentVisibleRectInWindow.maxY, model.geometry.windowSize.height)
         }
         model.close(force: true)
@@ -140,5 +140,27 @@ extension StabilityTests {
         XCTAssertTrue(AppSettings(defaults: defaults).useEnglish)
         settings.useEnglish = false
         XCTAssertFalse(AppSettings(defaults: defaults).useEnglish)
+    }
+}
+
+extension StabilityTests {
+    func testScreenEdgeIncludesTopPixelAndExcludesControls() async {
+        let model = IslandViewModel()
+        let screen = model.geometry.screenFrame
+        let top = CGPoint(x: screen.midX, y: screen.maxY)
+        for depth in [CGFloat(0), 0.5, 1, 2] {
+            let point = CGPoint(x: top.x, y: top.y - depth)
+            model.handleGlobalHoverChanged(true)
+            XCTAssertTrue(model.handleTopEdgeClick(at: point))
+            XCTAssertEqual(model.state, .open)
+            XCTAssertFalse(model.handleTopEdgeClick(at: CGPoint(x: top.x + 220, y: point.y)))
+            XCTAssertTrue(model.handleTopEdgeClick(at: point))
+            XCTAssertEqual(model.state, .closed)
+        }
+        XCTAssertFalse(model.handleTopEdgeClick(at: CGPoint(x: top.x, y: top.y + 1)))
+        XCTAssertFalse(model.handleTopEdgeClick(at: CGPoint(x: top.x, y: top.y - 8)))
+        XCTAssertFalse(model.handleTopEdgeClick(at: CGPoint(x: screen.minX, y: top.y)))
+        model.isHiddenForFullscreen = true
+        XCTAssertFalse(model.handleTopEdgeClick(at: top))
     }
 }

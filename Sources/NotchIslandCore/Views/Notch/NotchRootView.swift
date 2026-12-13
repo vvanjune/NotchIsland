@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -6,16 +7,18 @@ public final class IslandViewModel: ObservableObject {
     public static let sneakPeekWingWidth: CGFloat = 132
 
     @Published public var state: NotchState = .closed
-    @Published public var activeTab: NotchTab = .music
+    @Published public var activeTab: NotchTab
     @Published public var isHoveringIsland = false
     @Published public var isPinnedOpen = false
     @Published public var isEditingText = false
+    @Published public var isReorderingTabs = false
     @Published public var isHiddenForFullscreen = false
     @Published public var geometry: NotchGeometry = .fallback
 
     public let mediaEngine: UnifiedMediaEngine
     public let shelfManager: FileShelfManager
     public let clipboardManager: ClipboardManager
+    public let memoManager: MemoManager
     public let settings: AppSettings
 
     public var onOpenSettings: (() -> Void)?
@@ -28,12 +31,21 @@ public final class IslandViewModel: ObservableObject {
         mediaEngine: UnifiedMediaEngine = .shared,
         shelfManager: FileShelfManager = .shared,
         clipboardManager: ClipboardManager = .shared,
+        memoManager: MemoManager = .shared,
         settings: AppSettings = .shared
     ) {
         self.mediaEngine = mediaEngine
         self.shelfManager = shelfManager
         self.clipboardManager = clipboardManager
+        self.memoManager = memoManager
         self.settings = settings
+        self.activeTab = settings.visibleTabs.first ?? .music
+    }
+
+    public func syncActiveTabWithEnabledTabs() {
+        if !settings.isTabEnabled(activeTab), let fallback = settings.visibleTabs.first {
+            activeTab = fallback
+        }
     }
 
     public func open(tab: NotchTab? = nil) {
@@ -42,6 +54,8 @@ public final class IslandViewModel: ObservableObject {
         isHoveringIsland = true
         if let tab {
             activeTab = tab
+        } else {
+            syncActiveTabWithEnabledTabs()
         }
         mediaEngine.dismissSneakPeek()
         mediaEngine.isExpandedOpen = true
@@ -52,13 +66,17 @@ public final class IslandViewModel: ObservableObject {
 
     public func close(force: Bool = false) {
         if !force {
-            if isPinnedOpen || isEditingText || shelfManager.isInteractionLocked {
+            if isReorderingTabs && NSEvent.pressedMouseButtons == 0 {
+                isReorderingTabs = false
+            }
+            if isPinnedOpen || isEditingText || isReorderingTabs || shelfManager.isInteractionLocked {
                 return
             }
         }
         hoverOpenTask?.cancel()
         hoverCloseTask?.cancel()
         isEditingText = false
+        isReorderingTabs = false
         mediaEngine.isExpandedOpen = false
         onSearchFocusChanged?(false)
         withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
@@ -115,6 +133,21 @@ public final class IslandViewModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func handleTopEdgeClick(at point: CGPoint) -> Bool {
+        let screen = geometry.screenFrame
+        let depth = screen.maxY - point.y
+        let floating = !geometry.hasHardwareNotch && settings.nonNotchStyle == .floatingPill
+        let edgeHeight: CGFloat = floating && state != .open ? 7 : 2
+        guard !isHiddenForFullscreen, depth >= 0, depth <= edgeHeight else { return false }
+
+        // Keep the expanded tab strip and trailing buttons on their normal path.
+        let width = state == .open ? min(geometry.centerNotchCutoutWidth, geometry.closedSize.width) : currentIslandSize.width
+        guard abs(point.x - screen.midX) <= width / 2 else { return false }
+        toggleOpen()
+        return true
+    }
+
     public var currentVisibleRectInWindow: CGRect {
         let winSize = geometry.windowSize
         let size = currentIslandSize
@@ -123,14 +156,12 @@ public final class IslandViewModel: ObservableObject {
         return CGRect(x: originX, y: winSize.height - size.height - topPadding, width: size.width, height: size.height)
     }
 
-    var expandedBottomInset: CGFloat { activeTab == .music ? 10 : 16 }
+    var expandedBottomInset: CGFloat { 16 }
 
     public var currentIslandSize: CGSize {
         switch state {
         case .open:
-            var size = geometry.openSize
-            size.height += expandedBottomInset - 16
-            return size
+            return geometry.openSize
         case .peeking:
             let base = closedDisplaySize
             // 点击展开模式下悬停仅做极克制的微反馈，不改变专辑与底部黑边对齐比例
@@ -171,16 +202,22 @@ public struct NotchRootView: View {
     @ObservedObject public var mediaEngine: UnifiedMediaEngine
     @ObservedObject public var shelfManager: FileShelfManager
     @ObservedObject public var clipboardManager: ClipboardManager
+    @ObservedObject public var memoManager: MemoManager
     @ObservedObject public var settings: AppSettings
 
     @Namespace private var albumArtNamespace
     @Namespace private var tabNamespace
+    @State private var draggingTab: NotchTab?
+    @State private var tabDragOffset: CGFloat = 0
+    @State private var tabDragStartMidX: CGFloat = 0
+    @State private var tabFrames: [NotchTab: CGRect] = [:]
 
     public init(viewModel: IslandViewModel) {
         self.viewModel = viewModel
         self.mediaEngine = viewModel.mediaEngine
         self.shelfManager = viewModel.shelfManager
         self.clipboardManager = viewModel.clipboardManager
+        self.memoManager = viewModel.memoManager
         self.settings = viewModel.settings
     }
 
@@ -269,7 +306,7 @@ public struct NotchRootView: View {
                         .padding(.bottom, viewModel.expandedBottomInset)
                         .id(viewModel.activeTab)
                         .id(settings.useEnglish)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
+                        .transition(.opacity)
                 } else if showLiveMusicClosed {
                     MusicCompactView(
                         engine: mediaEngine,
@@ -305,13 +342,22 @@ public struct NotchRootView: View {
         .animation(morphAnimation, value: islandSize)
         .animation(morphAnimation, value: viewModel.state)
         .animation(morphAnimation, value: mediaEngine.sneakPeekVisible)
-        .contentShape(Rectangle())
-        .onTapGesture {
+        .overlay {
             if !isOpen {
-                viewModel.open()
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        viewModel.open()
+                    }
             }
         }
         .onDrop(of: [.fileURL, .image, .url, .plainText], isTargeted: nil) { providers in
+            if draggingTab != nil || viewModel.isReorderingTabs {
+                draggingTab = nil
+                viewModel.isReorderingTabs = false
+                return false
+            }
+            guard settings.isTabEnabled(.shelf) else { return false }
             if !isOpen {
                 viewModel.open(tab: .shelf)
             } else {
@@ -410,9 +456,35 @@ public struct NotchRootView: View {
 
         return HStack(spacing: 0) {
             HStack(spacing: 2) {
-                ForEach(NotchTab.allCases) { tab in
+                ForEach(settings.visibleTabs) { tab in
+                    let isDragging = draggingTab == tab
                     tabPillButton(for: tab)
+                        .background(
+                            GeometryReader { geo in
+                                Color.clear.preference(
+                                    key: NotchTabFramePreferenceKey.self,
+                                    value: [tab: geo.frame(in: .named("notchTabStrip"))]
+                                )
+                            }
+                        )
+                        .offset(x: isDragging ? tabDragOffset : 0)
+                        .scaleEffect(isDragging ? 1.04 : 1.0)
+                        .zIndex(isDragging ? 10 : 0)
+                        .animation(.spring(response: 0.2, dampingFraction: 0.85), value: isDragging)
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 6, coordinateSpace: .named("notchTabStrip"))
+                                .onChanged { value in
+                                    handleTabDragChanged(tab: tab, value: value)
+                                }
+                                .onEnded { _ in
+                                    endTabDrag()
+                                }
+                        )
                 }
+            }
+            .coordinateSpace(name: "notchTabStrip")
+            .onPreferenceChange(NotchTabFramePreferenceKey.self) { frames in
+                tabFrames = frames
             }
             .padding(2.5)
             .background(Capsule().fill(Color.white.opacity(0.08)))
@@ -474,14 +546,15 @@ public struct NotchRootView: View {
             case .music: return 0
             case .shelf: return shelfManager.items.count
             case .clipboard: return clipboardManager.items.count
+            case .memo: return memoManager.items.count
             }
         }()
 
         return Button {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+            withAnimation(.easeOut(duration: 0.18)) {
                 viewModel.activeTab = tab
             }
-            if tab != .clipboard {
+            if tab != .clipboard && tab != .memo {
                 viewModel.onSearchFocusChanged?(false)
             }
         } label: {
@@ -503,17 +576,23 @@ public struct NotchRootView: View {
                 }
             }
             .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.78))
-            .padding(.horizontal, settings.useEnglish ? 5 : 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, settings.useEnglish ? 6 : 9)
+            .padding(.vertical, 5)
             .background {
                 if isSelected {
                     Capsule()
                         .fill(Color.white)
                         .matchedGeometryEffect(id: "activeTabCapsule", in: tabNamespace)
+                } else {
+                    Capsule()
+                        .fill(Color.white.opacity(0.001))
                 }
             }
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .contentShape(Capsule())
+        .help(localized("点击切换，拖动可调整顺序", "Click to switch, drag to reorder"))
     }
 
     @ViewBuilder
@@ -537,6 +616,63 @@ public struct NotchRootView: View {
                 }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        case .memo:
+            MemoView(
+                memoManager: memoManager,
+                onFocusChanged: { focused in
+                    viewModel.onSearchFocusChanged?(focused)
+                },
+                onDragReorderingChanged: { reordering in
+                    viewModel.isReorderingTabs = reordering
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private func handleTabDragChanged(tab: NotchTab, value: DragGesture.Value) {
+        guard settings.visibleTabs.count > 1, let currentFrame = tabFrames[tab] else { return }
+        if draggingTab != tab {
+            draggingTab = tab
+            tabDragStartMidX = currentFrame.midX
+            viewModel.isReorderingTabs = true
+        }
+        let currentVisualMidX = tabDragStartMidX + value.translation.width
+        tabDragOffset = currentVisualMidX - currentFrame.midX
+
+        let visible = settings.visibleTabs
+        guard let currentIndex = visible.firstIndex(of: tab) else { return }
+        if currentIndex + 1 < visible.count {
+            let nextTab = visible[currentIndex + 1]
+            if let nextFrame = tabFrames[nextTab], currentVisualMidX > nextFrame.midX {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    settings.moveTab(tab, to: nextTab)
+                }
+                return
+            }
+        }
+        if currentIndex - 1 >= 0 {
+            let prevTab = visible[currentIndex - 1]
+            if let prevFrame = tabFrames[prevTab], currentVisualMidX < prevFrame.midX {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
+                    settings.moveTab(tab, to: prevTab)
+                }
+            }
+        }
+    }
+
+    private func endTabDrag() {
+        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+            tabDragOffset = 0
+            draggingTab = nil
+        }
+        viewModel.isReorderingTabs = false
+    }
+}
+
+private struct NotchTabFramePreferenceKey: PreferenceKey {
+    static let defaultValue: [NotchTab: CGRect] = [:]
+    static func reduce(value: inout [NotchTab: CGRect], nextValue: () -> [NotchTab: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
     }
 }

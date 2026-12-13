@@ -8,6 +8,7 @@ public final class GlobalInteractionMonitor {
 
     public var onMouseHoverChanged: ((Bool) -> Void)?
     public var onDragNearNotch: (() -> Void)?
+    var onTopEdgeClick: ((CGPoint) -> Bool)?
     public var onClickOutside: (() -> Void)?
 
     private var globalMoveMonitor: Any?
@@ -44,12 +45,14 @@ public final class GlobalInteractionMonitor {
             return event
         }
 
-        globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+        globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            let loc = NSEvent.mouseLocation
+            let left = event.type == .leftMouseDown
             Task { @MainActor in
                 guard let self else { return }
                 self.dragSessionCount = self.dragPasteboard.changeCount
                 self.hasNotifiedDragEntry = false
-                let loc = NSEvent.mouseLocation
+                if left, self.onTopEdgeClick?(loc) == true { return }
                 if let rect = self.hitRectProvider?(), !rect.contains(loc) {
                     self.onClickOutside?()
                 }
@@ -58,6 +61,11 @@ public final class GlobalInteractionMonitor {
 
         // Global monitors exclude our own settings window.
         localMouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            // The top pixel can be outside SwiftUI's half-open hit region.
+            if event.type == .leftMouseDown, let panel = event.window as? NotchPanel,
+               self?.onTopEdgeClick?(panel.convertPoint(toScreen: event.locationInWindow)) == true {
+                return nil
+            }
             if let window = event.window, !(window is NotchPanel) {
                 DispatchQueue.main.async { self?.onClickOutside?() }
             }

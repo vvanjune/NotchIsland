@@ -15,14 +15,10 @@ struct NotchIslandApp: App {
 
             Divider()
 
-            Button(localized("音乐控制", "Music Controls")) {
-                NotchPanelController.shared.viewModel.open(tab: .music)
-            }
-            Button(localized("文件暂存架", "File Shelf")) {
-                NotchPanelController.shared.viewModel.open(tab: .shelf)
-            }
-            Button(localized("剪贴板历史", "Clipboard History")) {
-                NotchPanelController.shared.viewModel.open(tab: .clipboard)
+            ForEach(settings.visibleTabs) { tab in
+                Button(tab.title) {
+                    NotchPanelController.shared.viewModel.open(tab: tab)
+                }
             }
 
             Divider()

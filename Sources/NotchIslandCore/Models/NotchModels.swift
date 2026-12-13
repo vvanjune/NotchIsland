@@ -16,6 +16,10 @@ public enum NotchTab: String, CaseIterable, Identifiable, Codable, Sendable {
     case music
     case shelf
     case clipboard
+    case memo
+
+    public static let defaultOrder: [NotchTab] = [.music, .shelf, .clipboard, .memo]
+    public static let defaultEnabled: Set<NotchTab> = [.music, .shelf, .clipboard]
 
     public var id: String { rawValue }
 
@@ -24,6 +28,7 @@ public enum NotchTab: String, CaseIterable, Identifiable, Codable, Sendable {
         case .music: return localized("音乐", "Music")
         case .shelf: return localized("暂存架", "Shelf")
         case .clipboard: return localized("剪贴板", "Clipboard")
+        case .memo: return localized("备忘录", "Memo")
         }
     }
 
@@ -32,6 +37,16 @@ public enum NotchTab: String, CaseIterable, Identifiable, Codable, Sendable {
         case .music: return localized("音乐", "Music")
         case .shelf: return localized("暂存", "Shelf")
         case .clipboard: return localized("剪贴", "Clips")
+        case .memo: return localized("备忘", "Memo")
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .music: return localized("实时播放控制、频谱与专辑封面", "Playback controls, spectrum & artwork")
+        case .shelf: return localized("拖放暂存文件、图片与文本片段", "Hold dragged files, images & snippets")
+        case .clipboard: return localized("自动记录剪贴板历史、搜索与置顶", "Clipboard history with search & pins")
+        case .memo: return localized("随手记录与编辑快捷备忘事项", "Quick notes and inline editing")
         }
     }
 
@@ -40,6 +55,7 @@ public enum NotchTab: String, CaseIterable, Identifiable, Codable, Sendable {
         case .music: return "waveform"
         case .shelf: return "tray.and.arrow.down.fill"
         case .clipboard: return "doc.on.clipboard.fill"
+        case .memo: return "note.text"
         }
     }
 }
@@ -165,6 +181,7 @@ public struct NotchGeometry: Equatable, Sendable {
 @MainActor
 public final class AppSettings: ObservableObject {
     public static let shared = AppSettings()
+    public static let maxEnabledTabs = 3
 
     private let defaults: UserDefaults
 
@@ -185,6 +202,8 @@ public final class AppSettings: ObservableObject {
         static let clipboardPrivacyFilter = "NotchIsland.clipboardPrivacyFilter"
         static let showMenuBarIcon = "NotchIsland.showMenuBarIcon"
         static let preferredDisplayUUID = "NotchIsland.preferredDisplayUUID"
+        static let tabOrder = "NotchIsland.tabOrder"
+        static let enabledTabs = "NotchIsland.enabledTabs"
     }
 
     @Published public var visualTheme: IslandVisualTheme {
@@ -265,6 +284,14 @@ public final class AppSettings: ObservableObject {
         didSet { defaults.set(preferredDisplayUUID, forKey: Keys.preferredDisplayUUID) }
     }
 
+    @Published public private(set) var tabOrder: [NotchTab]
+    @Published public private(set) var enabledTabs: Set<NotchTab>
+
+    /// 按用户自定义顺序排列且已启用的刘海功能列表（始终保持 1...maxEnabledTabs 个）
+    public var visibleTabs: [NotchTab] {
+        tabOrder.filter { enabledTabs.contains($0) }
+    }
+
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -298,6 +325,102 @@ public final class AppSettings: ObservableObject {
         self.menuBarVisible = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
         self.launchAtLogin = SMAppService.mainApp.status == .enabled
         self.preferredDisplayUUID = defaults.string(forKey: Keys.preferredDisplayUUID) ?? ""
+
+        let savedOrderRaw = defaults.stringArray(forKey: Keys.tabOrder) ?? []
+        let normalizedOrder = Self.normalizedTabOrder(savedOrderRaw.compactMap(NotchTab.init(rawValue:)))
+        self.tabOrder = normalizedOrder
+
+        if let savedEnabledRaw = defaults.stringArray(forKey: Keys.enabledTabs) {
+            let decoded = savedEnabledRaw.compactMap(NotchTab.init(rawValue:))
+            self.enabledTabs = Self.normalizedEnabledTabs(decoded, order: normalizedOrder)
+        } else {
+            self.enabledTabs = NotchTab.defaultEnabled
+        }
+    }
+
+    public func isTabEnabled(_ tab: NotchTab) -> Bool {
+        enabledTabs.contains(tab)
+    }
+
+    public func canToggleTab(_ tab: NotchTab, to enabled: Bool) -> Bool {
+        if enabled {
+            return enabledTabs.contains(tab) || enabledTabs.count < Self.maxEnabledTabs
+        } else {
+            return !enabledTabs.contains(tab) || enabledTabs.count > 1
+        }
+    }
+
+    @discardableResult
+    public func setTab(_ tab: NotchTab, enabled: Bool) -> Bool {
+        if enabled {
+            guard !enabledTabs.contains(tab) else { return true }
+            guard enabledTabs.count < Self.maxEnabledTabs else { return false }
+            enabledTabs.insert(tab)
+        } else {
+            guard enabledTabs.contains(tab) else { return true }
+            guard enabledTabs.count > 1 else { return false }
+            enabledTabs.remove(tab)
+        }
+        persistTabConfiguration()
+        return true
+    }
+
+    public func moveTabs(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var updated = tabOrder
+        updated.move(fromOffsets: source, toOffset: destination)
+        let normalized = Self.normalizedTabOrder(updated)
+        guard normalized != tabOrder else { return }
+        tabOrder = normalized
+        persistTabConfiguration()
+    }
+
+    public func moveTab(_ dragged: NotchTab, to target: NotchTab) {
+        guard dragged != target,
+              let fromIndex = tabOrder.firstIndex(of: dragged),
+              let toIndex = tabOrder.firstIndex(of: target) else { return }
+        var updated = tabOrder
+        let item = updated.remove(at: fromIndex)
+        updated.insert(item, at: toIndex)
+        guard updated != tabOrder else { return }
+        tabOrder = updated
+        persistTabConfiguration()
+    }
+
+    public func resetTabConfiguration() {
+        tabOrder = NotchTab.defaultOrder
+        enabledTabs = NotchTab.defaultEnabled
+        persistTabConfiguration()
+    }
+
+    private func persistTabConfiguration() {
+        defaults.set(tabOrder.map(\.rawValue), forKey: Keys.tabOrder)
+        let orderedEnabled = tabOrder.filter { enabledTabs.contains($0) }.map(\.rawValue)
+        defaults.set(orderedEnabled, forKey: Keys.enabledTabs)
+    }
+
+    private static func normalizedTabOrder(_ input: [NotchTab]) -> [NotchTab] {
+        var result: [NotchTab] = []
+        for tab in input where !result.contains(tab) {
+            result.append(tab)
+        }
+        for tab in NotchTab.defaultOrder where !result.contains(tab) {
+            result.append(tab)
+        }
+        return result
+    }
+
+    private static func normalizedEnabledTabs(_ input: [NotchTab], order: [NotchTab]) -> Set<NotchTab> {
+        var ordered: [NotchTab] = []
+        let inputSet = Set(input)
+        for tab in order where inputSet.contains(tab) {
+            if ordered.count < maxEnabledTabs {
+                ordered.append(tab)
+            }
+        }
+        if ordered.isEmpty, let first = order.first {
+            ordered.append(first)
+        }
+        return Set(ordered)
     }
 
     public func refreshLoginStatus() {

@@ -27,11 +27,13 @@ public struct MusicExpandedView: View {
         if !engine.snapshot.hasMeaningfulTrack {
             emptyStateView
         } else {
-            HStack(alignment: .center, spacing: 18) {
+            HStack(alignment: .top, spacing: 18) {
                 albumArtworkBlock
                 controlsColumn
+                    .frame(height: Self.artworkSide)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.bottom, 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .onAppear {
                 volumeDraft = engine.snapshot.volume
             }
@@ -43,23 +45,22 @@ public struct MusicExpandedView: View {
         }
     }
 
-    private static let artworkSlot = CGSize(width: 112, height: 114)
+    private static let artworkSide: CGFloat = 118
 
     private var emptyStateView: some View {
-        HStack(spacing: 18) {
+        HStack(alignment: .center, spacing: 18) {
             ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(Color.white.opacity(0.06))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(Color.white.opacity(0.09), lineWidth: 1)
                     )
                 Image(systemName: "music.quarternote.3")
                     .font(.system(size: 30, weight: .medium))
                     .foregroundStyle(.white.opacity(0.4))
             }
-            .frame(width: 104, height: 104)
-            .frame(width: Self.artworkSlot.width, height: Self.artworkSlot.height)
+            .frame(width: Self.artworkSide, height: Self.artworkSide)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(localized("暂无正在播放的媒体", "Nothing playing"))
@@ -85,7 +86,8 @@ public struct MusicExpandedView: View {
             }
             Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.bottom, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 
     private var albumArtworkBlock: some View {
@@ -107,7 +109,7 @@ public struct MusicExpandedView: View {
                         }
                     }
                 }
-                .frame(width: 104, height: 104)
+                .frame(width: Self.artworkSide, height: Self.artworkSide)
                 .clipShape(RoundedRectangle(cornerRadius: 17, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 17, style: .continuous)
@@ -126,7 +128,7 @@ public struct MusicExpandedView: View {
                         .offset(x: 4, y: 4)
                 }
             }
-            // Keep the glow out of the bottom-trailing stack's layout.
+            // Keep the glow out of the layout bounds so left/right black margins stay strictly equal.
             .background {
                 if settings.visualTheme == .ambientGlow && engine.snapshot.isPlaying {
                     Circle()
@@ -138,18 +140,18 @@ public struct MusicExpandedView: View {
                                 endRadius: 66
                             )
                         )
-                        .frame(width: 118, height: 118)
+                        .frame(width: 120, height: 120)
                 }
             }
-            .frame(width: Self.artworkSlot.width, height: Self.artworkSlot.height)
+            .frame(width: Self.artworkSide, height: Self.artworkSide)
         }
         .buttonStyle(.plain)
         .help(localized("点击打开播放器", "Open player"))
     }
 
     private var controlsColumn: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .center, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     SmoothMarqueeText(
                         text: engine.snapshot.title,
@@ -164,6 +166,7 @@ public struct MusicExpandedView: View {
                         color: settings.artworkTinting ? tintColor.opacity(0.9) : .white.opacity(0.6)
                     )
                 }
+                .padding(.top, -2)
 
                 if engine.supportsFavorite {
                     IslandControlIconButton(
@@ -182,10 +185,15 @@ public struct MusicExpandedView: View {
                     barCount: 5
                 )
                 .frame(width: 24, height: 17)
+                .padding(.top, 4)
                 .matchedGeometryEffect(id: "spectrumAnchor", in: albumArtNamespace)
             }
 
+            Spacer(minLength: 4)
+
             InteractiveProgressBar(engine: engine, accentColor: tintColor)
+
+            Spacer(minLength: 4)
 
             transportButtonsRow
         }

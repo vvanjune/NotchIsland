@@ -5,19 +5,27 @@ public struct SettingsView: View {
     @ObservedObject public var settings: AppSettings
     @ObservedObject public var clipboardManager: ClipboardManager
     @ObservedObject public var shelfManager: FileShelfManager
+    @ObservedObject public var memoManager: MemoManager
 
     public init(
         settings: AppSettings = .shared,
         clipboardManager: ClipboardManager = .shared,
-        shelfManager: FileShelfManager = .shared
+        shelfManager: FileShelfManager = .shared,
+        memoManager: MemoManager = .shared
     ) {
         self.settings = settings
         self.clipboardManager = clipboardManager
         self.shelfManager = shelfManager
+        self.memoManager = memoManager
     }
 
     public var body: some View {
         TabView {
+            modulesTab
+                .tabItem {
+                    Label(localized("功能模块", "Modules"), systemImage: "square.grid.2x2")
+                }
+
             appearanceTab
                 .tabItem {
                     Label(localized("视觉美化", "Appearance"), systemImage: "sparkles")
@@ -30,7 +38,7 @@ public struct SettingsView: View {
 
             productivityTab
                 .tabItem {
-                    Label(localized("暂存与剪贴板", "Shelf & Clipboard"), systemImage: "tray.full.fill")
+                    Label(localized("工具数据", "Data"), systemImage: "tray.full.fill")
                 }
 
             generalTab
@@ -38,8 +46,133 @@ public struct SettingsView: View {
                     Label(localized("通用", "General"), systemImage: "gearshape")
                 }
         }
-        .frame(width: 470, height: 340)
+        .frame(width: 510, height: 370)
         .padding(.vertical, 8)
+    }
+
+    private var modulesTab: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(localized("刘海功能与显示顺序", "Notch Modules & Order"))
+                        .font(.headline)
+                    Text(localized("勾选要显示在刘海中的功能（最多 3 个），上下拖动条目可调整顺序；也可直接在刘海顶部拖动标签排序。", "Enable up to 3 modules to fit in the notch. Drag rows to reorder, or drag tabs directly in the notch."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 10)
+
+                Text(localized("已启用 \(settings.enabledTabs.count)/\(AppSettings.maxEnabledTabs)", "\(settings.enabledTabs.count)/\(AppSettings.maxEnabledTabs) enabled"))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(settings.enabledTabs.count >= AppSettings.maxEnabledTabs ? Color.orange : Color.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 10)
+
+            List {
+                ForEach(settings.tabOrder) { tab in
+                    moduleRow(for: tab)
+                }
+                .onMove { source, destination in
+                    settings.moveTabs(fromOffsets: source, toOffset: destination)
+                }
+            }
+            .listStyle(.inset(alternatesRowBackgrounds: false))
+            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+            )
+            .padding(.horizontal, 18)
+
+            HStack {
+                if settings.enabledTabs.count >= AppSettings.maxEnabledTabs {
+                    Label(
+                        localized("已达上限（3 个），取消勾选任一项后即可启用其他功能", "Limit reached (3). Uncheck one to enable another."),
+                        systemImage: "info.circle"
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text(localized("提示：至少保留 1 个启用功能", "At least 1 module must stay enabled."))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                Button(localized("恢复默认", "Reset Default")) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        settings.resetTabConfiguration()
+                    }
+                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.bottom, 10)
+        }
+    }
+
+    private func moduleRow(for tab: NotchTab) -> some View {
+        let isEnabled = settings.isTabEnabled(tab)
+        let visibleIndex = settings.visibleTabs.firstIndex(of: tab)
+        let canToggle = settings.canToggleTab(tab, to: !isEnabled)
+
+        return HStack(spacing: 10) {
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .help(localized("拖动调整顺序", "Drag to reorder"))
+
+            Image(systemName: tab.systemImage)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(isEnabled ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06))
+                )
+
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(tab.title)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(isEnabled ? .primary : .secondary)
+
+                    if let visibleIndex {
+                        Text("#\(visibleIndex + 1)")
+                            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                    }
+                }
+
+                Text(tab.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 8)
+
+            Toggle("", isOn: Binding(
+                get: { settings.isTabEnabled(tab) },
+                set: { newValue in
+                    _ = settings.setTab(tab, enabled: newValue)
+                }
+            ))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .disabled(!canToggle)
+        }
+        .padding(.vertical, 4)
+        .opacity(isEnabled || canToggle ? 1.0 : 0.55)
     }
 
     private var appearanceTab: some View {
@@ -104,12 +237,17 @@ public struct SettingsView: View {
 
             Section(localized("数据清理", "History")) {
                 HStack {
-                    Text(localized("当前暂存 \(shelfManager.items.count) 个项目，剪贴板 \(clipboardManager.items.count) 条记录", "Shelf: \(shelfManager.items.count) · Clipboard: \(clipboardManager.items.count)"))
+                    Text(localized("暂存 \(shelfManager.items.count) 项 · 剪贴板 \(clipboardManager.items.count) 条 · 备忘 \(memoManager.items.count) 条", "Shelf: \(shelfManager.items.count) · Clipboard: \(clipboardManager.items.count) · Memos: \(memoManager.items.count)"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Spacer()
-                    Button(localized("清空未置顶剪贴板", "Clear Unpinned")) {
+                }
+                HStack {
+                    Button(localized("清空未置顶剪贴板", "Clear Unpinned Clipboard")) {
                         clipboardManager.clearUnpinned()
+                    }
+                    Button(localized("清空未置顶备忘录", "Clear Unpinned Memos")) {
+                        memoManager.clearUnpinned()
                     }
                 }
             }

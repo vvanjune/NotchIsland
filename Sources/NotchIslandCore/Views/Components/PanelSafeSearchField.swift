@@ -8,15 +8,18 @@ public struct PanelSafeSearchField: NSViewRepresentable {
     @Binding public var text: String
     public let placeholder: String
     public var onFocusChanged: (Bool) -> Void
+    public var onSubmit: (() -> Void)?
 
     public init(
         text: Binding<String>,
         placeholder: String,
-        onFocusChanged: @escaping (Bool) -> Void = { _ in }
+        onFocusChanged: @escaping (Bool) -> Void = { _ in },
+        onSubmit: (() -> Void)? = nil
     ) {
         self._text = text
         self.placeholder = placeholder
         self.onFocusChanged = onFocusChanged
+        self.onSubmit = onSubmit
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -85,6 +88,10 @@ public struct PanelSafeSearchField: NSViewRepresentable {
         }
 
         public func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)), let onSubmit = parent.onSubmit {
+                onSubmit()
+                return true
+            }
             if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
                 if !control.stringValue.isEmpty {
                     control.stringValue = ""

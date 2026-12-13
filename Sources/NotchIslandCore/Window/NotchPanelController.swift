@@ -94,6 +94,7 @@ public final class NotchPanelController: NSObject {
         probe?.cancel()
         probe = nil
         viewModel.shelfManager.flush()
+        viewModel.memoManager.flush()
         presentingSettings = false
         settingsWindow?.close()
         settingsWindow = nil
@@ -143,7 +144,7 @@ public final class NotchPanelController: NSObject {
 
     private func makeSettingsWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 470, height: 356),
+            contentRect: NSRect(x: 0, y: 0, width: 510, height: 386),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -155,7 +156,8 @@ public final class NotchPanelController: NSObject {
             rootView: SettingsView(
                 settings: viewModel.settings,
                 clipboardManager: viewModel.clipboardManager,
-                shelfManager: viewModel.shelfManager
+                shelfManager: viewModel.shelfManager,
+                memoManager: viewModel.memoManager
             )
         )
         // AppKit owns the fixed window size, independent of tab content.
@@ -257,7 +259,17 @@ public final class NotchPanelController: NSObject {
         }
 
         interactionMonitor.onDragNearNotch = { [weak self] in
-            self?.viewModel.open(tab: .shelf)
+            guard let self, self.viewModel.settings.isTabEnabled(.shelf) else { return }
+            self.viewModel.open(tab: .shelf)
+        }
+
+        interactionMonitor.onTopEdgeClick = { [weak self] point in
+            guard let self, self.notchPanel?.isVisible == true,
+                  self.viewModel.handleTopEdgeClick(at: point) else { return false }
+            if self.viewModel.state == .closed {
+                self.interactionMonitor.resetHoverAfterCollapse(at: point)
+            }
+            return true
         }
 
         interactionMonitor.onClickOutside = { [weak self] in
@@ -353,6 +365,11 @@ public final class NotchPanelController: NSObject {
             .sink { [weak self] _ in
                 self?.settingsWindow?.title = localized("NotchIsland 偏好设置", "NotchIsland Settings")
             }
+            .store(in: &cancellables)
+
+        viewModel.settings.$enabledTabs.removeDuplicates()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.viewModel.syncActiveTabWithEnabledTabs() }
             .store(in: &cancellables)
 
         viewModel.settings.$clipboardMaxItems.removeDuplicates()
