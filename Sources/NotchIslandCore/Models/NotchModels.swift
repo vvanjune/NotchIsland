@@ -1,0 +1,322 @@
+import Foundation
+import SwiftUI
+import ServiceManagement
+
+public func localized(_ chinese: @autoclosure () -> String, _ english: @autoclosure () -> String) -> String {
+    UserDefaults.standard.bool(forKey: "NotchIsland.useEnglish") ? english() : chinese()
+}
+
+public enum NotchState: String, Codable, Sendable {
+    case closed
+    case peeking
+    case open
+}
+
+public enum NotchTab: String, CaseIterable, Identifiable, Codable, Sendable {
+    case music
+    case shelf
+    case clipboard
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .music: return localized("音乐", "Music")
+        case .shelf: return localized("暂存架", "Shelf")
+        case .clipboard: return localized("剪贴板", "Clipboard")
+        }
+    }
+
+    public var compactTitle: String {
+        switch self {
+        case .music: return localized("音乐", "Music")
+        case .shelf: return localized("暂存", "Shelf")
+        case .clipboard: return localized("剪贴", "Clips")
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .music: return "waveform"
+        case .shelf: return "tray.and.arrow.down.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        }
+    }
+}
+
+public enum IslandVisualTheme: String, CaseIterable, Identifiable, Codable, Sendable {
+    case obsidian
+    case ambientGlow
+    case liquidGlass
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .obsidian: return localized("纯净曜石黑", "Obsidian")
+        case .ambientGlow: return localized("专辑流光", "Album Glow")
+        case .liquidGlass: return localized("液态微光边框", "Liquid Glass")
+        }
+    }
+}
+
+public enum NonNotchStyle: String, CaseIterable, Identifiable, Codable, Sendable {
+    case attached
+    case floatingPill
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .attached: return localized("贴顶刘海", "Attached")
+        case .floatingPill: return localized("悬浮灵动胶囊", "Floating Pill")
+        }
+    }
+}
+
+public struct NotchGeometry: Equatable, Sendable {
+    public static let closedTopCornerRadius: CGFloat = 6
+    public static let closedBottomCornerRadius: CGFloat = 12
+    public static let openTopCornerRadius: CGFloat = 18
+    public static let openBottomCornerRadius: CGFloat = 24
+
+    public let screenFrame: CGRect
+    public let hasHardwareNotch: Bool
+    /// 真实物理摄像头黑色刘海硬件宽高（无刘海屏为 .zero）
+    public let hardwareNotchSize: CGSize
+    /// 空闲收起态岛体形状外框尺寸（已计入左右 closedTopCornerRadius 外耳弧）
+    public let closedSize: CGSize
+    public let menuBarHeight: CGFloat
+    public let openSize: CGSize
+    public let shadowPadding: CGFloat
+
+    public init(
+        screenFrame: CGRect,
+        hasHardwareNotch: Bool,
+        hardwareNotchSize: CGSize? = nil,
+        closedSize: CGSize,
+        menuBarHeight: CGFloat,
+        openWidth: CGFloat = 640,
+        openContentHeight: CGFloat = 154,
+        shadowPadding: CGFloat = 24
+    ) {
+        self.screenFrame = screenFrame
+        self.hasHardwareNotch = hasHardwareNotch
+        if let hardwareNotchSize {
+            self.hardwareNotchSize = hardwareNotchSize
+        } else if hasHardwareNotch {
+            self.hardwareNotchSize = CGSize(
+                width: max(150, closedSize.width - Self.closedTopCornerRadius * 2),
+                height: closedSize.height
+            )
+        } else {
+            self.hardwareNotchSize = .zero
+        }
+        self.closedSize = closedSize
+        self.menuBarHeight = menuBarHeight
+        let topBarH = max(32, closedSize.height)
+        self.openSize = CGSize(width: openWidth, height: topBarH + openContentHeight)
+        self.shadowPadding = shadowPadding
+    }
+
+    /// 展开态顶栏高度（严格覆盖物理刘海垂直高度）
+    public var topBarHeight: CGFloat {
+        max(32, closedSize.height)
+    }
+
+    /// 收起态正中央精确物理刘海宽度（零额外冗余黑边，使左右封面/频谱紧贴物理刘海边缘）
+    public var compactCenterCutoutWidth: CGFloat {
+        guard hasHardwareNotch else { return 14 }
+        return hardwareNotchSize.width
+    }
+
+    /// 展开态顶栏正中央硬件刘海安全禁区宽度（绝不可放置任何文字或按钮）
+    public var centerNotchCutoutWidth: CGFloat {
+        guard hasHardwareNotch else { return 20 }
+        return max(180, hardwareNotchSize.width + 8)
+    }
+
+    /// 展开态扣除左右外耳弧后的实心黑底腔体净宽
+    public var expandedInnerBodyWidth: CGFloat {
+        max(320, openSize.width - Self.openTopCornerRadius * 2)
+    }
+
+    /// 展开态顶栏左右两翼各自安全可用宽度（严格对称，完全避开中央物理刘海）
+    public var expandedWingWidth: CGFloat {
+        max(150, (expandedInnerBodyWidth - centerNotchCutoutWidth) / 2.0)
+    }
+
+    public var windowSize: CGSize {
+        CGSize(
+            width: max(openSize.width, closedSize.width) + shadowPadding * 2,
+            height: max(openSize.height, closedSize.height) + shadowPadding
+        )
+    }
+
+    public static let fallback = NotchGeometry(
+        screenFrame: CGRect(x: 0, y: 0, width: 1470, height: 956),
+        hasHardwareNotch: true,
+        hardwareNotchSize: CGSize(width: 179, height: 32),
+        closedSize: CGSize(width: 193, height: 32),
+        menuBarHeight: 33
+    )
+}
+
+@MainActor
+public final class AppSettings: ObservableObject {
+    public static let shared = AppSettings()
+
+    private let defaults: UserDefaults
+
+    private enum Keys {
+        static let visualTheme = "NotchIsland.visualTheme"
+        static let nonNotchStyle = "NotchIsland.nonNotchStyle"
+        static let openOnHover = "NotchIsland.openOnHover.v2"
+        static let hoverDelay = "NotchIsland.hoverDelay"
+        static let topScreenCornersEnabled = "NotchIsland.topScreenCornersEnabled"
+        static let topScreenCornerRadius = "NotchIsland.topScreenCornerRadius"
+        static let hideInFullscreen = "NotchIsland.hideInFullscreen"
+        static let sneakPeekOnTrackChange = "NotchIsland.sneakPeekOnTrackChange"
+        static let coloredSpectrum = "NotchIsland.coloredSpectrum"
+        static let artworkTinting = "NotchIsland.artworkTinting"
+        static let expandedShadowEnabled = "NotchIsland.expandedShadowEnabled"
+        static let autoOpenShelfOnDrag = "NotchIsland.autoOpenShelfOnDrag"
+        static let clipboardMaxItems = "NotchIsland.clipboardMaxItems"
+        static let clipboardPrivacyFilter = "NotchIsland.clipboardPrivacyFilter"
+        static let showMenuBarIcon = "NotchIsland.showMenuBarIcon"
+        static let preferredDisplayUUID = "NotchIsland.preferredDisplayUUID"
+    }
+
+    @Published public var visualTheme: IslandVisualTheme {
+        didSet { defaults.set(visualTheme.rawValue, forKey: Keys.visualTheme) }
+    }
+
+    @Published public var nonNotchStyle: NonNotchStyle {
+        didSet { defaults.set(nonNotchStyle.rawValue, forKey: Keys.nonNotchStyle) }
+    }
+
+    @Published public var openOnHover: Bool {
+        didSet { defaults.set(openOnHover, forKey: Keys.openOnHover) }
+    }
+
+    @Published public var hoverDelay: Double {
+        didSet { defaults.set(hoverDelay, forKey: Keys.hoverDelay) }
+    }
+
+    @Published public var topScreenCornersEnabled: Bool {
+        didSet { defaults.set(topScreenCornersEnabled, forKey: Keys.topScreenCornersEnabled) }
+    }
+
+    @Published public var topScreenCornerRadius: Double {
+        didSet { defaults.set(topScreenCornerRadius, forKey: Keys.topScreenCornerRadius) }
+    }
+
+    @Published public var hideInFullscreen: Bool {
+        didSet { defaults.set(hideInFullscreen, forKey: Keys.hideInFullscreen) }
+    }
+
+    @Published public var sneakPeekOnTrackChange: Bool {
+        didSet { defaults.set(sneakPeekOnTrackChange, forKey: Keys.sneakPeekOnTrackChange) }
+    }
+
+    @Published public var coloredSpectrum: Bool {
+        didSet { defaults.set(coloredSpectrum, forKey: Keys.coloredSpectrum) }
+    }
+
+    @Published public var useEnglish: Bool {
+        didSet { defaults.set(useEnglish, forKey: "NotchIsland.useEnglish") }
+    }
+
+    @Published public var artworkTinting: Bool {
+        didSet { defaults.set(artworkTinting, forKey: Keys.artworkTinting) }
+    }
+    @Published public var expandedShadowEnabled: Bool {
+        didSet { defaults.set(expandedShadowEnabled, forKey: Keys.expandedShadowEnabled) }
+    }
+
+    @Published public var autoOpenShelfOnDrag: Bool {
+        didSet { defaults.set(autoOpenShelfOnDrag, forKey: Keys.autoOpenShelfOnDrag) }
+    }
+
+    @Published public var clipboardMaxItems: Int {
+        didSet { defaults.set(max(10, min(500, clipboardMaxItems)), forKey: Keys.clipboardMaxItems) }
+    }
+
+    @Published public var clipboardPrivacyFilter: Bool {
+        didSet { defaults.set(clipboardPrivacyFilter, forKey: Keys.clipboardPrivacyFilter) }
+    }
+
+    // MenuBarExtra echoes visibility during scene updates. Filter before
+    // @Published sends objectWillChange, which would trigger another update.
+    @Published private var menuBarVisible: Bool
+    public var showMenuBarIcon: Bool {
+        get { menuBarVisible }
+        set {
+            guard newValue != menuBarVisible else { return }
+            menuBarVisible = newValue
+            defaults.set(newValue, forKey: Keys.showMenuBarIcon)
+        }
+    }
+
+    @Published public private(set) var launchAtLogin: Bool
+    @Published public private(set) var loginMessage: String?
+
+    @Published public var preferredDisplayUUID: String {
+        didSet { defaults.set(preferredDisplayUUID, forKey: Keys.preferredDisplayUUID) }
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+
+        if let rawTheme = defaults.string(forKey: Keys.visualTheme),
+           let theme = IslandVisualTheme(rawValue: rawTheme) {
+            self.visualTheme = theme
+        } else {
+            self.visualTheme = .ambientGlow
+        }
+
+        if let rawStyle = defaults.string(forKey: Keys.nonNotchStyle),
+           let style = NonNotchStyle(rawValue: rawStyle) {
+            self.nonNotchStyle = style
+        } else {
+            self.nonNotchStyle = .attached
+        }
+
+        self.openOnHover = defaults.object(forKey: Keys.openOnHover) as? Bool ?? false
+        self.hoverDelay = defaults.object(forKey: Keys.hoverDelay) as? Double ?? 0.15
+        self.topScreenCornersEnabled = defaults.object(forKey: Keys.topScreenCornersEnabled) as? Bool ?? true
+        self.topScreenCornerRadius = defaults.object(forKey: Keys.topScreenCornerRadius) as? Double ?? 12.0
+        self.hideInFullscreen = defaults.object(forKey: Keys.hideInFullscreen) as? Bool ?? true
+        self.sneakPeekOnTrackChange = defaults.object(forKey: Keys.sneakPeekOnTrackChange) as? Bool ?? true
+        self.coloredSpectrum = defaults.object(forKey: Keys.coloredSpectrum) as? Bool ?? true
+        self.useEnglish = defaults.bool(forKey: "NotchIsland.useEnglish")
+        self.artworkTinting = defaults.object(forKey: Keys.artworkTinting) as? Bool ?? true
+        self.expandedShadowEnabled = defaults.object(forKey: Keys.expandedShadowEnabled) as? Bool ?? true
+        self.autoOpenShelfOnDrag = defaults.object(forKey: Keys.autoOpenShelfOnDrag) as? Bool ?? true
+        self.clipboardMaxItems = defaults.object(forKey: Keys.clipboardMaxItems) as? Int ?? 100
+        self.clipboardPrivacyFilter = defaults.object(forKey: Keys.clipboardPrivacyFilter) as? Bool ?? true
+        self.menuBarVisible = defaults.object(forKey: Keys.showMenuBarIcon) as? Bool ?? true
+        self.launchAtLogin = SMAppService.mainApp.status == .enabled
+        self.preferredDisplayUUID = defaults.string(forKey: Keys.preferredDisplayUUID) ?? ""
+    }
+
+    public func refreshLoginStatus() {
+        let status = SMAppService.mainApp.status
+        let enabled = status == .enabled
+        if launchAtLogin != enabled { launchAtLogin = enabled }
+        if status == .requiresApproval {
+            loginMessage = localized("请在系统设置的登录项中允许 NotchIsland", "Allow NotchIsland in System Settings → Login Items")
+        } else if enabled { loginMessage = nil }
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        loginMessage = nil
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+        } catch {
+            loginMessage = localized("无法更新登录项，请检查系统设置", "Couldn’t update login items. Check System Settings.")
+        }
+        refreshLoginStatus()
+    }
+}
