@@ -22,6 +22,7 @@ public final class GlobalInteractionMonitor {
     private var localMouseUpMonitor: Any?
 
     private var lastHoverState = false
+    private var lastHoverEvalTime: TimeInterval = 0
     private var dragSessionCount: Int = -1
     private var hasNotifiedDragEntry = false
     private var dragCheckTask: Task<Void, Never>?
@@ -33,14 +34,14 @@ public final class GlobalInteractionMonitor {
         stop()
 
         globalMoveMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved]) { [weak self] _ in
-            Task { @MainActor in
-                self?.evaluateHover(at: NSEvent.mouseLocation)
+            MainActor.assumeIsolated {
+                self?.evaluateHoverThrottled(at: NSEvent.mouseLocation)
             }
         }
 
         localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved]) { [weak self] event in
-            Task { @MainActor in
-                self?.evaluateHover(at: NSEvent.mouseLocation)
+            MainActor.assumeIsolated {
+                self?.evaluateHoverThrottled(at: NSEvent.mouseLocation)
             }
             return event
         }
@@ -48,7 +49,7 @@ public final class GlobalInteractionMonitor {
         globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             let loc = NSEvent.mouseLocation
             let left = event.type == .leftMouseDown
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self else { return }
                 self.dragSessionCount = self.dragPasteboard.changeCount
                 self.hasNotifiedDragEntry = false
@@ -73,26 +74,26 @@ public final class GlobalInteractionMonitor {
         }
 
         globalDragMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.evaluateDrag(at: NSEvent.mouseLocation)
             }
         }
 
         localDragMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged]) { [weak self] event in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.evaluateDrag(at: NSEvent.mouseLocation)
             }
             return event
         }
 
         globalMouseUpMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] _ in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseUp()
             }
         }
 
         localMouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseUp]) { [weak self] event in
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 self?.handleMouseUp()
             }
             return event
@@ -140,6 +141,15 @@ public final class GlobalInteractionMonitor {
             lastHoverState = inside
             onMouseHoverChanged?(inside)
         }
+    }
+
+    private func evaluateHoverThrottled(at point: CGPoint) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if !lastHoverState, now - lastHoverEvalTime < 0.03 {
+            return
+        }
+        lastHoverEvalTime = now
+        evaluateHover(at: point)
     }
 
     private func handleMouseUp() {

@@ -61,15 +61,18 @@ public struct MusicExpandedView: View {
                     .foregroundStyle(.white.opacity(0.4))
             }
             .frame(width: Self.artworkSide, height: Self.artworkSide)
+            .islandReveal(delay: 0.04, offsetX: -8, offsetY: -12, scale: 0.84, duration: 0.26)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text(localized("暂无正在播放的媒体", "Nothing playing"))
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.9))
+                    .islandReveal(delay: 0.065, offsetY: -8, scale: 0.94, duration: 0.24)
                 Text(localized("打开 Apple Music、Spotify 或任意网页/系统音频，即刻联动灵动岛。", "Play a track in Apple Music, Spotify or your browser."))
                     .font(.system(size: 12))
                     .foregroundStyle(.white.opacity(0.48))
                     .lineLimit(2)
+                    .islandReveal(delay: 0.09, offsetY: -6, scale: 0.95, duration: 0.24)
 
                 Button {
                     engine.togglePlayPause()
@@ -83,6 +86,7 @@ public struct MusicExpandedView: View {
                 .buttonStyle(SpringPressButtonStyle())
                 .foregroundStyle(.white)
                 .padding(.top, 3)
+                .islandReveal(delay: 0.115, offsetY: 6, scale: 0.86, duration: 0.24)
             }
             Spacer()
         }
@@ -115,17 +119,19 @@ public struct MusicExpandedView: View {
                     RoundedRectangle(cornerRadius: 17, style: .continuous)
                         .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
                 )
-                .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
                 .scaleEffect(engine.snapshot.isPlaying ? 1.0 : 0.93)
-                .animation(.spring(response: 0.36, dampingFraction: 0.78), value: engine.snapshot.isPlaying)
+                .animation(.spring(duration: 0.26, bounce: 0), value: engine.snapshot.isPlaying)
 
-                if !engine.isUsingAppIconFallback, let badge = playerAppIcon(for: engine.snapshot.bundleIdentifier) {
+                let showBadge = !(engine.isUsingAppIconFallback && engine.snapshot.artworkData == nil)
+                if showBadge, let badge = playerAppIcon(for: engine.snapshot.bundleIdentifier) {
                     Image(nsImage: badge)
                         .resizable()
                         .frame(width: 23, height: 23)
                         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         .shadow(color: .black.opacity(0.55), radius: 3, y: 1.5)
                         .offset(x: 4, y: 4)
+                        .id(engine.snapshot.bundleIdentifier)
+                        .islandReveal(delay: 0.13, offsetX: -4, offsetY: -4, scale: 0.58, duration: 0.24)
                 }
             }
             // Keep the glow out of the layout bounds so left/right black margins stay strictly equal.
@@ -141,11 +147,13 @@ public struct MusicExpandedView: View {
                             )
                         )
                         .frame(width: 120, height: 120)
+                        .islandReveal(delay: 0.08, offsetY: 0, scale: 0.75, duration: 0.30)
                 }
             }
             .frame(width: Self.artworkSide, height: Self.artworkSide)
         }
         .buttonStyle(.plain)
+        .islandReveal(delay: 0.04, offsetX: -8, offsetY: -16, scale: 0.80, duration: 0.26)
         .help(localized("点击打开播放器", "Open player"))
     }
 
@@ -167,6 +175,7 @@ public struct MusicExpandedView: View {
                     )
                 }
                 .padding(.top, -2)
+                .islandReveal(delay: 0.06, offsetY: -10, scale: 0.92, duration: 0.25)
 
                 if engine.supportsFavorite {
                     IslandControlIconButton(
@@ -177,6 +186,7 @@ public struct MusicExpandedView: View {
                     ) {
                         engine.toggleFavorite()
                     }
+                    .islandReveal(delay: 0.095, offsetY: -8, scale: 0.68, duration: 0.24)
                 }
 
                 AudioSpectrumCanvas(
@@ -186,12 +196,13 @@ public struct MusicExpandedView: View {
                 )
                 .frame(width: 24, height: 17)
                 .padding(.top, 4)
-                .matchedGeometryEffect(id: "spectrumAnchor", in: albumArtNamespace)
+                .islandReveal(delay: 0.11, offsetX: 10, offsetY: -6, scale: 0.72, duration: 0.24)
             }
 
             Spacer(minLength: 4)
 
             InteractiveProgressBar(engine: engine, accentColor: tintColor)
+                .islandReveal(delay: 0.08, offsetY: -6, scale: 0.93, duration: 0.24)
 
             Spacer(minLength: 4)
 
@@ -220,6 +231,7 @@ public struct MusicExpandedView: View {
                 ) {
                     engine.toggleShuffle()
                 }
+                .islandReveal(delay: 0.145, offsetX: 12, offsetY: 5, scale: 0.68, duration: 0.24)
                 Spacer()
             }
 
@@ -227,6 +239,7 @@ public struct MusicExpandedView: View {
                 IslandControlIconButton(systemName: "backward.fill", size: 16.5) {
                     engine.previousTrack()
                 }
+                .islandReveal(delay: 0.115, offsetX: 10, offsetY: 6, scale: 0.68, duration: 0.24)
 
                 Button {
                     engine.togglePlayPause()
@@ -242,10 +255,12 @@ public struct MusicExpandedView: View {
                         )
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .islandReveal(delay: 0.085, offsetY: 8, scale: 0.64, duration: 0.25)
 
                 IslandControlIconButton(systemName: "forward.fill", size: 16.5) {
                     engine.nextTrack()
                 }
+                .islandReveal(delay: 0.115, offsetX: -10, offsetY: 6, scale: 0.68, duration: 0.24)
             }
 
             HStack(spacing: 6) {
@@ -259,6 +274,7 @@ public struct MusicExpandedView: View {
                 ) {
                     engine.toggleRepeat()
                 }
+                .islandReveal(delay: 0.145, offsetX: -10, offsetY: 5, scale: 0.68, duration: 0.24)
 
                 if engine.supportsVolumeControl {
                     HStack(spacing: 5) {
@@ -268,10 +284,11 @@ public struct MusicExpandedView: View {
                             activeColor: tintColor,
                             size: 13
                         ) {
-                            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) {
+                            withAnimation(.spring(duration: 0.22, bounce: 0)) {
                                 showVolumeSlider.toggle()
                             }
                         }
+                        .islandReveal(delay: 0.17, offsetX: -12, offsetY: 5, scale: 0.68, duration: 0.24)
 
                         if showVolumeSlider {
                             volumeSlider
@@ -323,12 +340,19 @@ public struct MusicExpandedView: View {
         }
     }
 
+    @MainActor private static var appIconCache: [String: NSImage] = [:]
+
     private func playerAppIcon(for bundleID: String) -> NSImage? {
-        guard !bundleID.isEmpty,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+        let trimmed = bundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let cached = Self.appIconCache[trimmed] {
+            return cached
+        }
+        guard let icon = UnifiedMediaEngine.resolvePlayerAppIcon(for: trimmed) else {
             return nil
         }
-        return NSWorkspace.shared.icon(forFile: url.path)
+        Self.appIconCache[trimmed] = icon
+        return icon
     }
 }
 
@@ -367,6 +391,7 @@ public struct IslandControlIconButton: View {
                 )
         }
         .buttonStyle(SpringPressButtonStyle())
+        .scaleEffect(isHovered ? 1.07 : 1.0)
         .onHover { hovering in
             withAnimation(.easeOut(duration: 0.14)) {
                 isHovered = hovering
@@ -380,7 +405,7 @@ public struct SpringPressButtonStyle: ButtonStyle {
 
     public func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.88 : 1.0)
-            .animation(.spring(response: 0.2, dampingFraction: 0.65), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed ? 0.90 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

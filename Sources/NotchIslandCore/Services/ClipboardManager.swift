@@ -65,7 +65,7 @@ public final class ClipboardManager: ObservableObject {
         lastObservedChangeCount = NSPasteboard.general.changeCount
         monitorTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: .milliseconds(750))
                 guard !Task.isCancelled else { break }
                 self?.pollGeneralPasteboard()
             }

@@ -7,13 +7,22 @@ public final class IslandViewModel: ObservableObject {
     public static let sneakPeekWingWidth: CGFloat = 132
 
     @Published public var state: NotchState = .closed
-    @Published public var activeTab: NotchTab
+    @Published public var activeTab: NotchTab {
+        didSet {
+            if oldValue != activeTab {
+                tabPresentationID &+= 1
+            }
+        }
+    }
     @Published public var isHoveringIsland = false
     @Published public var isPinnedOpen = false
     @Published public var isEditingText = false
     @Published public var isReorderingTabs = false
     @Published public var isHiddenForFullscreen = false
     @Published public var geometry: NotchGeometry = .fallback
+    @Published public private(set) var expandedPresentationID: Int = 0
+    @Published public private(set) var compactPresentationID: Int = 0
+    @Published public private(set) var tabPresentationID: Int = 0
 
     public let mediaEngine: UnifiedMediaEngine
     public let shelfManager: FileShelfManager
@@ -59,7 +68,10 @@ public final class IslandViewModel: ObservableObject {
         }
         mediaEngine.dismissSneakPeek()
         mediaEngine.isExpandedOpen = true
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+        if state != .open {
+            expandedPresentationID &+= 1
+        }
+        withAnimation(IslandMotion.shellOpen) {
             state = .open
         }
     }
@@ -79,7 +91,10 @@ public final class IslandViewModel: ObservableObject {
         isReorderingTabs = false
         mediaEngine.isExpandedOpen = false
         onSearchFocusChanged?(false)
-        withAnimation(.spring(response: 0.34, dampingFraction: 0.90)) {
+        if state == .open {
+            compactPresentationID &+= 1
+        }
+        withAnimation(IslandMotion.shellClose) {
             state = .closed
         }
     }
@@ -98,7 +113,7 @@ public final class IslandViewModel: ObservableObject {
         if hovering {
             hoverCloseTask?.cancel()
             if state == .closed {
-                withAnimation(.spring(response: 0.26, dampingFraction: 0.80)) {
+                withAnimation(.smooth(duration: 0.28, extraBounce: 0)) {
                     state = .peeking
                 }
             }
@@ -117,7 +132,7 @@ public final class IslandViewModel: ObservableObject {
         } else {
             hoverOpenTask?.cancel()
             if state == .peeking {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.90)) {
+                withAnimation(.smooth(duration: 0.28, extraBounce: 0)) {
                     state = .closed
                 }
             } else if state == .open {
@@ -200,17 +215,23 @@ public final class IslandViewModel: ObservableObject {
 public struct NotchRootView: View {
     @ObservedObject public var viewModel: IslandViewModel
     @ObservedObject public var mediaEngine: UnifiedMediaEngine
-    @ObservedObject public var shelfManager: FileShelfManager
-    @ObservedObject public var clipboardManager: ClipboardManager
-    @ObservedObject public var memoManager: MemoManager
     @ObservedObject public var settings: AppSettings
+
+    public let shelfManager: FileShelfManager
+    public let clipboardManager: ClipboardManager
+    public let memoManager: MemoManager
 
     @Namespace private var albumArtNamespace
     @Namespace private var tabNamespace
     @State private var draggingTab: NotchTab?
+    @State private var dragStartIndex: Int = 0
+    @State private var dragTargetIndex: Int = 0
     @State private var tabDragOffset: CGFloat = 0
-    @State private var tabDragStartMidX: CGFloat = 0
+    @State private var dragTabFrames: [CGRect] = []
     @State private var tabFrames: [NotchTab: CGRect] = [:]
+    @State private var isPinHovered = false
+    @State private var isSettingsHovered = false
+    @State private var isCollapseHovered = false
 
     public init(viewModel: IslandViewModel) {
         self.viewModel = viewModel
@@ -282,31 +303,42 @@ public struct NotchRootView: View {
     }
 
     private var morphAnimation: Animation {
-        isOpen
-            ? .spring(response: 0.38, dampingFraction: 0.78, blendDuration: 0)
-            : .spring(response: 0.34, dampingFraction: 0.90, blendDuration: 0)
+        isOpen ? IslandMotion.shellOpen : IslandMotion.shellClose
     }
 
     private var islandContainer: some View {
+        // 预留弹性过冲余量（处于 windowSize 的 shadowPadding 内），确保弹簧峰值舒展不被裁平
+        let canvasWidth = max(viewModel.geometry.openSize.width, islandSize.width) + 20
+        let canvasHeight = max(viewModel.geometry.openSize.height, islandSize.height) + 12
+
         let baseContent = ZStack(alignment: .top) {
             backgroundSurface
 
             VStack(spacing: 0) {
                 if isOpen {
-                    notchSafeExpandedHeader
-                        .frame(height: viewModel.geometry.topBarHeight)
-                        .padding(.horizontal, topCornerRadius)
+                    VStack(spacing: 0) {
+                        notchSafeExpandedHeader
+                            .frame(height: viewModel.geometry.topBarHeight)
+                            .padding(.horizontal, NotchGeometry.openTopCornerRadius)
 
-                    Spacer()
-                        .frame(height: 10)
+                        Spacer()
+                            .frame(height: 10)
 
-                    expandedTabContent
-                        .padding(.horizontal, topCornerRadius + 18)
-                        .frame(height: 128)
-                        .padding(.bottom, viewModel.expandedBottomInset)
-                        .id(viewModel.activeTab)
-                        .id(settings.useEnglish)
-                        .transition(.opacity)
+                        expandedTabContent
+                            .padding(.horizontal, NotchGeometry.openTopCornerRadius + 18)
+                            .frame(height: 128)
+                            .padding(.bottom, viewModel.expandedBottomInset)
+                            .id("\(viewModel.tabPresentationID)-\(settings.useEnglish)")
+                            .transition(.asymmetric(insertion: .identity, removal: .opacity))
+                    }
+                    .frame(width: viewModel.geometry.openSize.width, alignment: .top)
+                    .id(viewModel.expandedPresentationID)
+                    .transition(
+                        .asymmetric(
+                            insertion: .opacity,
+                            removal: .opacity.combined(with: .scale(scale: 0.92, anchor: .top))
+                        )
+                    )
                 } else if showLiveMusicClosed {
                     MusicCompactView(
                         engine: mediaEngine,
@@ -316,21 +348,36 @@ public struct NotchRootView: View {
                         topCornerRadius: topCornerRadius,
                         albumArtNamespace: albumArtNamespace
                     )
+                    .id(viewModel.compactPresentationID)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
                 } else {
                     idleNotchFiller
                 }
             }
         }
-        .frame(width: islandSize.width, height: islandSize.height, alignment: .top)
+        .frame(width: canvasWidth, height: canvasHeight, alignment: .top)
 
         return Group {
             if isFloatingPill {
                 baseContent
-                    .clipShape(RoundedRectangle(cornerRadius: isOpen ? 24 : 16, style: .continuous))
+                    .clipShape(
+                        CenteredRoundedRectShape(
+                            islandWidth: islandSize.width,
+                            islandHeight: islandSize.height,
+                            cornerRadius: isOpen ? 24 : 16
+                        )
+                    )
                     .overlay(borderOverlay)
             } else {
                 baseContent
-                    .clipShape(DynamicIslandShape(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius))
+                    .clipShape(
+                        CenteredDynamicIslandShape(
+                            islandWidth: islandSize.width,
+                            islandHeight: islandSize.height,
+                            topCornerRadius: topCornerRadius,
+                            bottomCornerRadius: bottomCornerRadius
+                        )
+                    )
                     .overlay(borderOverlay)
             }
         }
@@ -340,11 +387,11 @@ public struct NotchRootView: View {
             y: isOpen ? 8 : 2
         )
         .animation(morphAnimation, value: islandSize)
-        .animation(morphAnimation, value: viewModel.state)
         .animation(morphAnimation, value: mediaEngine.sneakPeekVisible)
-        .overlay {
+        .overlay(alignment: .top) {
             if !isOpen {
                 Color.clear
+                    .frame(width: islandSize.width, height: islandSize.height)
                     .contentShape(Rectangle())
                     .onTapGesture {
                         viewModel.open()
@@ -423,24 +470,33 @@ public struct NotchRootView: View {
         }()
 
         if isFloatingPill {
-            RoundedRectangle(cornerRadius: isOpen ? 24 : 16, style: .continuous)
-                .strokeBorder(baseStrokeColor, lineWidth: 0.85)
+            CenteredRoundedRectShape(
+                islandWidth: islandSize.width,
+                islandHeight: islandSize.height,
+                cornerRadius: isOpen ? 24 : 16
+            )
+            .stroke(baseStrokeColor, lineWidth: 0.85)
         } else {
             // 使用不闭合顶边的开口路径 + 顶部透明渐入，100% 消除屏幕顶边白线
-            DynamicIslandOpenBorderShape(topCornerRadius: topCornerRadius, bottomCornerRadius: bottomCornerRadius)
-                .stroke(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .clear, location: 0.0),
-                            .init(color: .clear, location: 0.06),
-                            .init(color: baseStrokeColor, location: 0.22),
-                            .init(color: baseStrokeColor, location: 1.0)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    ),
-                    lineWidth: 0.85
-                )
+            CenteredDynamicIslandOpenBorderShape(
+                islandWidth: islandSize.width,
+                islandHeight: islandSize.height,
+                topCornerRadius: topCornerRadius,
+                bottomCornerRadius: bottomCornerRadius
+            )
+            .stroke(
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0.0),
+                        .init(color: .clear, location: 0.06),
+                        .init(color: baseStrokeColor, location: 0.22),
+                        .init(color: baseStrokeColor, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.85
+            )
         }
     }
 
@@ -456,9 +512,12 @@ public struct NotchRootView: View {
 
         return HStack(spacing: 0) {
             HStack(spacing: 2) {
-                ForEach(settings.visibleTabs) { tab in
+                let visible = settings.visibleTabs
+                ForEach(Array(visible.enumerated()), id: \.element.id) { index, tab in
                     let isDragging = draggingTab == tab
-                    tabPillButton(for: tab)
+                    // 从靠近中央物理刘海的一侧向左依次干脆滑出（零回弹）
+                    let reverseOrder = max(0, visible.count - 1 - index)
+                    tabPillButton(for: tab, revealDelay: 0.065 + Double(reverseOrder) * 0.032)
                         .background(
                             GeometryReader { geo in
                                 Color.clear.preference(
@@ -467,10 +526,11 @@ public struct NotchRootView: View {
                                 )
                             }
                         )
-                        .offset(x: isDragging ? tabDragOffset : 0)
-                        .scaleEffect(isDragging ? 1.04 : 1.0)
+                        .offset(x: tabOffsetX(for: tab, at: index))
+                        .scaleEffect(isDragging ? 1.03 : 1.0)
                         .zIndex(isDragging ? 10 : 0)
-                        .animation(.spring(response: 0.2, dampingFraction: 0.85), value: isDragging)
+                        .animation(.easeOut(duration: 0.14), value: isDragging)
+                        .animation(isDragging ? nil : .spring(response: 0.28, dampingFraction: 0.90), value: dragTargetIndex)
                         .simultaneousGesture(
                             DragGesture(minimumDistance: 6, coordinateSpace: .named("notchTabStrip"))
                                 .onChanged { value in
@@ -484,29 +544,49 @@ public struct NotchRootView: View {
             }
             .coordinateSpace(name: "notchTabStrip")
             .onPreferenceChange(NotchTabFramePreferenceKey.self) { frames in
-                tabFrames = frames
+                guard draggingTab == nil else { return }
+                if !framesNearlyEqual(tabFrames, frames) {
+                    tabFrames = frames
+                }
             }
             .padding(2.5)
             .background(Capsule().fill(Color.white.opacity(0.08)))
+            .islandReveal(delay: 0.04, offsetX: 24, offsetY: -4, scale: 0.84, duration: 0.24)
             .padding(.leading, 12)
             .frame(width: wingWidth, alignment: .leading)
+            .onDisappear {
+                if draggingTab != nil {
+                    draggingTab = nil
+                    tabDragOffset = 0
+                    dragTabFrames = []
+                    viewModel.isReorderingTabs = false
+                }
+            }
 
             Color.clear
                 .frame(width: cutoutWidth, height: viewModel.geometry.topBarHeight)
 
             HStack(spacing: 6) {
                 Button {
-                    withAnimation(.spring(response: 0.25, dampingFraction: 0.8)) {
+                    withAnimation(.spring(duration: 0.20, bounce: 0)) {
                         viewModel.isPinnedOpen.toggle()
                     }
                 } label: {
                     Image(systemName: viewModel.isPinnedOpen ? "pin.fill" : "pin")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(viewModel.isPinnedOpen ? Color.yellow : Color.white.opacity(0.65))
+                        .foregroundStyle(viewModel.isPinnedOpen ? Color.yellow : Color.white.opacity(isPinHovered ? 0.95 : 0.65))
+                        .rotationEffect(.degrees(viewModel.isPinnedOpen ? -15 : (isPinHovered ? -8 : 0)))
                         .frame(width: 23, height: 23)
-                        .background(Circle().fill(Color.white.opacity(viewModel.isPinnedOpen ? 0.16 : 0.08)))
+                        .background(Circle().fill(Color.white.opacity(viewModel.isPinnedOpen ? 0.18 : (isPinHovered ? 0.15 : 0.08))))
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .scaleEffect(isPinHovered ? 1.07 : 1.0)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isPinHovered = hovering
+                    }
+                }
+                .islandReveal(delay: 0.065, offsetX: -20, offsetY: -6, scale: 0.62, rotation: -20, duration: 0.24)
                 .help(viewModel.isPinnedOpen ? localized("取消锁定展开", "Unpin") : localized("锁定展开不自动收起", "Keep open"))
 
                 Button {
@@ -514,11 +594,19 @@ public struct NotchRootView: View {
                 } label: {
                     Image(systemName: "gearshape.fill")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.68))
+                        .foregroundStyle(.white.opacity(isSettingsHovered ? 0.96 : 0.68))
+                        .rotationEffect(.degrees(isSettingsHovered ? 45 : 0))
                         .frame(width: 23, height: 23)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .background(Circle().fill(Color.white.opacity(isSettingsHovered ? 0.15 : 0.08)))
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .scaleEffect(isSettingsHovered ? 1.07 : 1.0)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isSettingsHovered = hovering
+                    }
+                }
+                .islandReveal(delay: 0.10, offsetX: -20, offsetY: -6, scale: 0.62, rotation: -90, duration: 0.26)
                 .help(localized("打开偏好设置", "Open Settings"))
 
                 Button {
@@ -527,11 +615,19 @@ public struct NotchRootView: View {
                 } label: {
                     Image(systemName: "chevron.up")
                         .font(.system(size: 10.5, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.62))
+                        .foregroundStyle(.white.opacity(isCollapseHovered ? 0.96 : 0.62))
+                        .offset(y: isCollapseHovered ? -1.5 : 0)
                         .frame(width: 23, height: 23)
-                        .background(Circle().fill(Color.white.opacity(0.08)))
+                        .background(Circle().fill(Color.white.opacity(isCollapseHovered ? 0.15 : 0.08)))
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .scaleEffect(isCollapseHovered ? 1.07 : 1.0)
+                .onHover { hovering in
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        isCollapseHovered = hovering
+                    }
+                }
+                .islandReveal(delay: 0.135, offsetX: -20, offsetY: 6, scale: 0.62, duration: 0.24)
                 .help(localized("收起灵动岛", "Collapse"))
             }
             .padding(.trailing, 12)
@@ -539,19 +635,11 @@ public struct NotchRootView: View {
         }
     }
 
-    private func tabPillButton(for tab: NotchTab) -> some View {
+    private func tabPillButton(for tab: NotchTab, revealDelay: Double = 0.04) -> some View {
         let isSelected = viewModel.activeTab == tab
-        let badgeCount: Int = {
-            switch tab {
-            case .music: return 0
-            case .shelf: return shelfManager.items.count
-            case .clipboard: return clipboardManager.items.count
-            case .memo: return memoManager.items.count
-            }
-        }()
 
         return Button {
-            withAnimation(.easeOut(duration: 0.18)) {
+            withAnimation(.spring(duration: 0.22, bounce: 0)) {
                 viewModel.activeTab = tab
             }
             if tab != .clipboard && tab != .memo {
@@ -567,13 +655,6 @@ public struct NotchRootView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                if badgeCount > 0 {
-                    Text("\(min(badgeCount, 99))")
-                        .font(.system(size: 9, weight: .bold).monospacedDigit())
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 0.5)
-                        .background(Capsule().fill(isSelected ? Color.black.opacity(0.18) : Color.white.opacity(0.14)))
-                }
             }
             .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.78))
             .padding(.horizontal, settings.useEnglish ? 6 : 9)
@@ -589,6 +670,7 @@ public struct NotchRootView: View {
                 }
             }
             .contentShape(Capsule())
+            .islandReveal(delay: revealDelay, offsetX: 18, offsetY: -5, scale: 0.74, duration: 0.24)
         }
         .buttonStyle(.plain)
         .contentShape(Capsule())
@@ -630,43 +712,126 @@ public struct NotchRootView: View {
         }
     }
 
+    private func tabOffsetX(for tab: NotchTab, at index: Int) -> CGFloat {
+        guard let draggingTab else { return 0 }
+        if tab == draggingTab {
+            return tabDragOffset
+        }
+        guard dragStartIndex < dragTabFrames.count else { return 0 }
+        let shift = dragTabFrames[dragStartIndex].width + 2
+        if dragStartIndex < dragTargetIndex, index > dragStartIndex, index <= dragTargetIndex {
+            return -shift
+        }
+        if dragStartIndex > dragTargetIndex, index >= dragTargetIndex, index < dragStartIndex {
+            return shift
+        }
+        return 0
+    }
+
     private func handleTabDragChanged(tab: NotchTab, value: DragGesture.Value) {
-        guard settings.visibleTabs.count > 1, let currentFrame = tabFrames[tab] else { return }
+        let visible = settings.visibleTabs
+        guard visible.count > 1, let startIdx = visible.firstIndex(of: tab) else { return }
+
         if draggingTab != tab {
+            let frames = visible.compactMap { tabFrames[$0] }
+            guard frames.count == visible.count else { return }
+            dragTabFrames = frames
+            dragStartIndex = startIdx
+            dragTargetIndex = startIdx
             draggingTab = tab
-            tabDragStartMidX = currentFrame.midX
             viewModel.isReorderingTabs = true
         }
-        let currentVisualMidX = tabDragStartMidX + value.translation.width
-        tabDragOffset = currentVisualMidX - currentFrame.midX
 
-        let visible = settings.visibleTabs
-        guard let currentIndex = visible.firstIndex(of: tab) else { return }
-        if currentIndex + 1 < visible.count {
-            let nextTab = visible[currentIndex + 1]
-            if let nextFrame = tabFrames[nextTab], currentVisualMidX > nextFrame.midX {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                    settings.moveTab(tab, to: nextTab)
-                }
-                return
+        guard dragTabFrames.count == visible.count,
+              dragStartIndex < dragTabFrames.count else { return }
+
+        let startFrame = dragTabFrames[dragStartIndex]
+        let stripMinX = dragTabFrames.first?.minX ?? startFrame.minX
+        let stripMaxX = dragTabFrames.last?.maxX ?? startFrame.maxX
+        let minOffset = stripMinX - startFrame.minX
+        let maxOffset = stripMaxX - startFrame.maxX
+        let clampedOffset = min(max(value.translation.width, minOffset), maxOffset)
+        tabDragOffset = clampedOffset
+
+        let draggedMidX = startFrame.midX + clampedOffset
+        var newTarget = dragTargetIndex
+
+        while newTarget + 1 < dragTabFrames.count {
+            let threshold = (dragTabFrames[newTarget].midX + dragTabFrames[newTarget + 1].midX) / 2.0 + 4
+            if draggedMidX > threshold {
+                newTarget += 1
+            } else {
+                break
             }
         }
-        if currentIndex - 1 >= 0 {
-            let prevTab = visible[currentIndex - 1]
-            if let prevFrame = tabFrames[prevTab], currentVisualMidX < prevFrame.midX {
-                withAnimation(.spring(response: 0.24, dampingFraction: 0.85)) {
-                    settings.moveTab(tab, to: prevTab)
-                }
+        while newTarget - 1 >= 0 {
+            let threshold = (dragTabFrames[newTarget].midX + dragTabFrames[newTarget - 1].midX) / 2.0 - 4
+            if draggedMidX < threshold {
+                newTarget -= 1
+            } else {
+                break
             }
+        }
+
+        if newTarget != dragTargetIndex {
+            dragTargetIndex = newTarget
         }
     }
 
     private func endTabDrag() {
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+        guard let tab = draggingTab else { return }
+        let visible = settings.visibleTabs
+
+        if dragTargetIndex != dragStartIndex,
+           dragStartIndex < dragTabFrames.count,
+           dragTargetIndex < visible.count {
+            let startFrame = dragTabFrames[dragStartIndex]
+            let releaseMinX = startFrame.minX + tabDragOffset
+            let targetTab = visible[dragTargetIndex]
+
+            var reorderedWidths = dragTabFrames.map(\.width)
+            let movedWidth = reorderedWidths.remove(at: dragStartIndex)
+            reorderedWidths.insert(movedWidth, at: dragTargetIndex)
+            let stripMinX = dragTabFrames.first?.minX ?? 0
+            let newMinX = stripMinX + reorderedWidths.prefix(dragTargetIndex).reduce(0) { $0 + $1 + 2 }
+            let residualOffset = releaseMinX - newMinX
+
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                settings.moveTab(tab, to: targetTab)
+                dragStartIndex = dragTargetIndex
+                tabDragOffset = residualOffset
+            }
+
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.90)) {
+                    tabDragOffset = 0
+                    draggingTab = nil
+                }
+                dragTabFrames = []
+                viewModel.isReorderingTabs = false
+            }
+            return
+        }
+
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.90)) {
             tabDragOffset = 0
             draggingTab = nil
         }
+        dragTabFrames = []
         viewModel.isReorderingTabs = false
+    }
+
+    private func framesNearlyEqual(_ lhs: [NotchTab: CGRect], _ rhs: [NotchTab: CGRect]) -> Bool {
+        guard lhs.count == rhs.count else { return false }
+        for (key, lRect) in lhs {
+            guard let rRect = rhs[key] else { return false }
+            if abs(lRect.minX - rRect.minX) > 0.5 || abs(lRect.width - rRect.width) > 0.5 {
+                return false
+            }
+        }
+        return true
     }
 }
 

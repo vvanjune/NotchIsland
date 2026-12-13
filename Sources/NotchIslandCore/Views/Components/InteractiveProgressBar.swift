@@ -18,7 +18,7 @@ public struct InteractiveProgressBar: View {
         let safeDuration = PlaybackTimelineCalculator.safeDuration(engine.snapshot.duration)
         let shouldTick = engine.snapshot.isPlaying && !isDragging && safeDuration > 0
 
-        TimelineView(.animation(minimumInterval: 0.1, paused: !shouldTick)) { timeline in
+        TimelineView(.animation(minimumInterval: 0.25, paused: !shouldTick)) { timeline in
             let currentPosition = isDragging
                 ? dragPosition
                 : engine.estimatedPosition(at: timeline.date)
@@ -46,7 +46,6 @@ public struct InteractiveProgressBar: View {
                             .fill(accentColor)
                             .frame(width: max(trackHeight, filledWidth), height: trackHeight)
                             .opacity(safeDuration > 0 ? 1 : 0.3)
-                            .animation(isDragging ? nil : .linear(duration: 0.1), value: progress)
 
                         if (isHovering || isDragging) && safeDuration > 0 {
                             Circle()

@@ -80,11 +80,12 @@ public struct ClipboardHistoryView: View {
                     )
             )
             .frame(width: 192)
+            .islandReveal(delay: 0.03, offsetX: -8, offsetY: -6, scale: 0.96, duration: 0.24)
 
             HStack(spacing: 4) {
-                ForEach(ClipboardFilter.allCases) { filter in
+                ForEach(Array(ClipboardFilter.allCases.enumerated()), id: \.element.id) { idx, filter in
                     Button {
-                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        withAnimation(.spring(duration: 0.20, bounce: 0)) {
                             activeFilter = filter
                         }
                     } label: {
@@ -98,7 +99,8 @@ public struct ClipboardHistoryView: View {
                                     .fill(activeFilter == filter ? Color.white : Color.white.opacity(0.08))
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(SpringPressButtonStyle())
+                    .islandReveal(delay: 0.05 + Double(idx) * 0.022, offsetY: -6, scale: 0.84, duration: 0.23)
                 }
             }
 
@@ -108,9 +110,10 @@ public struct ClipboardHistoryView: View {
                 Text(localized("\(visibleItems.count) 条", "\(visibleItems.count)"))
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.38))
+                    .islandReveal(delay: 0.11, offsetX: 6, offsetY: -5, scale: 0.88, duration: 0.23)
 
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(.spring(duration: 0.22, bounce: 0)) {
                         clipboardManager.clearUnpinned()
                     }
                 } label: {
@@ -121,6 +124,7 @@ public struct ClipboardHistoryView: View {
                         .background(Circle().fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .islandReveal(delay: 0.13, offsetX: 8, offsetY: -5, scale: 0.74, duration: 0.24)
                 .help(localized("清空未置顶记录", "Clear unpinned items"))
             }
         }
@@ -148,31 +152,35 @@ public struct ClipboardHistoryView: View {
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
                     )
             )
+            .islandReveal(delay: 0.06, offsetY: 8, scale: 0.94, duration: 0.24)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 10) {
-                    ForEach(visibleItems) { item in
+                    ForEach(Array(visibleItems.enumerated()), id: \.element.id) { index, item in
                         ClipboardCard(
                             item: item,
                             clipboardManager: clipboardManager,
                             isJustCopied: clipboardManager.copiedBannerItemID == item.id,
+                            revealDelay: index < 5 ? (0.06 + Double(index) * 0.028) : nil,
                             onCopy: { clipboardManager.copyToPasteboard(item: item) },
                             onTogglePin: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                withAnimation(.spring(duration: 0.22, bounce: 0)) {
                                     clipboardManager.togglePin(id: item.id)
                                 }
                             },
                             onDelete: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                withAnimation(.spring(duration: 0.22, bounce: 0)) {
                                     clipboardManager.delete(id: item.id)
                                 }
                             }
                         )
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
             }
-            .frame(height: 92)
+            .frame(height: 94)
+            .padding(.horizontal, -4)
         }
     }
 }
@@ -181,6 +189,7 @@ private struct ClipboardCard: View {
     let item: ClipboardItem
     let clipboardManager: ClipboardManager
     let isJustCopied: Bool
+    let revealDelay: Double?
     let onCopy: () -> Void
     let onTogglePin: () -> Void
     let onDelete: () -> Void
@@ -188,6 +197,26 @@ private struct ClipboardCard: View {
     @State private var thumbnail: NSImage?
     @State private var isHovered = false
     @State private var isPressed = false
+    @State private var revealed: Bool
+
+    init(
+        item: ClipboardItem,
+        clipboardManager: ClipboardManager,
+        isJustCopied: Bool,
+        revealDelay: Double?,
+        onCopy: @escaping () -> Void,
+        onTogglePin: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.item = item
+        self.clipboardManager = clipboardManager
+        self.isJustCopied = isJustCopied
+        self.revealDelay = revealDelay
+        self.onCopy = onCopy
+        self.onTogglePin = onTogglePin
+        self.onDelete = onDelete
+        self._revealed = State(initialValue: revealDelay == nil)
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -210,7 +239,7 @@ private struct ClipboardCard: View {
                             .transition(.opacity.combined(with: .scale))
                     }
                 }
-                .padding(.trailing, (item.isPinned || isHovered) && !isJustCopied ? 36 : 0)
+                .padding(.trailing, isJustCopied ? 0 : (isHovered ? 40 : (item.isPinned ? 22 : 0)))
 
                 cardContent
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -244,13 +273,13 @@ private struct ClipboardCard: View {
             )
             .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .onTapGesture {
-                withAnimation(.spring(response: 0.18, dampingFraction: 0.65)) {
+                withAnimation(.easeOut(duration: 0.08)) {
                     isPressed = true
                 }
                 onCopy()
                 Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(110))
-                    withAnimation(.spring(response: 0.22, dampingFraction: 0.72)) {
+                    withAnimation(.easeOut(duration: 0.12)) {
                         isPressed = false
                     }
                 }
@@ -282,10 +311,23 @@ private struct ClipboardCard: View {
                 .padding(.trailing, 7)
             }
         }
-        .scaleEffect(isPressed ? 0.95 : 1.0)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
+        .frame(width: 168, height: 88)
+        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .animation(nil, value: isHovered)
+        .instantHover { hovering in
+            isHovered = hovering
+        }
+        .opacity(revealed ? 1.0 : 0.0)
+        .scaleEffect(revealed ? (isPressed ? 0.96 : (isHovered ? 1.015 : 1.0)) : 0.88)
+        .offset(y: revealed ? 0 : 12)
+        .animation(.easeOut(duration: 0.06), value: isHovered)
+        .task {
+            guard !revealed, let delay = revealDelay else { return }
+            let waitNs = UInt64(max(0.016, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: waitNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(IslandMotion.itemSpring(duration: 0.24)) {
+                revealed = true
             }
         }
         .task(id: item.id) {

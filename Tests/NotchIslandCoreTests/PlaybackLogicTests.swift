@@ -150,4 +150,31 @@ final class PlaybackLogicTests: XCTestCase {
         let b = TrackSnapshot(bundleIdentifier: "com.apple.Music", title: "X", elapsedTime: 0, snapshotDate: d2)
         XCTAssertNotEqual(a, b)
     }
+
+    @MainActor
+    func testNonDiffPayloadWithoutBundleIDPreservesPlayerBadgeForSameTrack() {
+        let prev = TrackSnapshot(
+            bundleIdentifier: "com.apple.Music",
+            source: .mediaRemote,
+            isPlaying: true,
+            title: "七里香",
+            artist: "周杰伦",
+            album: "七里香"
+        )
+        let nonDiffMissingBundle = NowPlayingAdapterMessage(
+            payload: NowPlayingAdapterPayload(
+                title: "七里香",
+                artist: "周杰伦",
+                album: "七里香",
+                playing: true,
+                bundleIdentifier: nil
+            ),
+            diff: false
+        )
+        let merged = NowPlayingPayloadMerger.merge(previous: prev, message: nonDiffMissingBundle)
+        XCTAssertEqual(merged.bundleIdentifier, "com.apple.Music")
+        XCTAssertEqual(UnifiedMediaEngine.normalizedPlayerBundleID(for: "com.apple.WebKit.GPU"), "com.apple.Safari")
+        XCTAssertEqual(UnifiedMediaEngine.normalizedPlayerBundleID(for: "com.netease.163music.helper"), "com.netease.163music")
+        XCTAssertNotNil(UnifiedMediaEngine.resolvePlayerAppIcon(for: "com.apple.Music"))
+    }
 }

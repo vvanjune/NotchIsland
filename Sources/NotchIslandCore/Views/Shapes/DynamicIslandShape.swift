@@ -91,6 +91,128 @@ public struct DynamicIslandOpenBorderShape: Shape {
     }
 }
 
+/// 严格以父容器水平中心 `rect.midX` 为轴对称展开/收起的灵动岛形状。
+/// 通过在固定尺寸画布内插值宽高，彻底杜绝 macOS 上 `origin.x` 与 `bounds.width` 不同步导致的左右不对称感。
+public struct CenteredDynamicIslandShape: Shape {
+    public var islandWidth: CGFloat
+    public var islandHeight: CGFloat
+    public var topCornerRadius: CGFloat
+    public var bottomCornerRadius: CGFloat
+
+    public init(
+        islandWidth: CGFloat,
+        islandHeight: CGFloat,
+        topCornerRadius: CGFloat = 6,
+        bottomCornerRadius: CGFloat = 12
+    ) {
+        self.islandWidth = islandWidth
+        self.islandHeight = islandHeight
+        self.topCornerRadius = topCornerRadius
+        self.bottomCornerRadius = bottomCornerRadius
+    }
+
+    public var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get {
+            AnimatablePair(
+                AnimatablePair(islandWidth, islandHeight),
+                AnimatablePair(topCornerRadius, bottomCornerRadius)
+            )
+        }
+        set {
+            islandWidth = newValue.first.first
+            islandHeight = newValue.first.second
+            topCornerRadius = newValue.second.first
+            bottomCornerRadius = newValue.second.second
+        }
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let w = min(rect.width, max(0, islandWidth))
+        let h = min(rect.height, max(0, islandHeight))
+        let centered = CGRect(x: rect.midX - w / 2.0, y: rect.minY, width: w, height: h)
+        return DynamicIslandShape(
+            topCornerRadius: topCornerRadius,
+            bottomCornerRadius: bottomCornerRadius
+        ).path(in: centered)
+    }
+}
+
+/// 与 `CenteredDynamicIslandShape` 严格同步插值的中心对称开口描边形状
+public struct CenteredDynamicIslandOpenBorderShape: Shape {
+    public var islandWidth: CGFloat
+    public var islandHeight: CGFloat
+    public var topCornerRadius: CGFloat
+    public var bottomCornerRadius: CGFloat
+
+    public init(
+        islandWidth: CGFloat,
+        islandHeight: CGFloat,
+        topCornerRadius: CGFloat = 6,
+        bottomCornerRadius: CGFloat = 12
+    ) {
+        self.islandWidth = islandWidth
+        self.islandHeight = islandHeight
+        self.topCornerRadius = topCornerRadius
+        self.bottomCornerRadius = bottomCornerRadius
+    }
+
+    public var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get {
+            AnimatablePair(
+                AnimatablePair(islandWidth, islandHeight),
+                AnimatablePair(topCornerRadius, bottomCornerRadius)
+            )
+        }
+        set {
+            islandWidth = newValue.first.first
+            islandHeight = newValue.first.second
+            topCornerRadius = newValue.second.first
+            bottomCornerRadius = newValue.second.second
+        }
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let w = min(rect.width, max(0, islandWidth))
+        let h = min(rect.height, max(0, islandHeight))
+        let centered = CGRect(x: rect.midX - w / 2.0, y: rect.minY, width: w, height: h)
+        return DynamicIslandOpenBorderShape(
+            topCornerRadius: topCornerRadius,
+            bottomCornerRadius: bottomCornerRadius
+        ).path(in: centered)
+    }
+}
+
+/// 悬浮胶囊模式下同样严格水平居中插值的圆角矩形形状
+public struct CenteredRoundedRectShape: Shape {
+    public var islandWidth: CGFloat
+    public var islandHeight: CGFloat
+    public var cornerRadius: CGFloat
+
+    public init(islandWidth: CGFloat, islandHeight: CGFloat, cornerRadius: CGFloat) {
+        self.islandWidth = islandWidth
+        self.islandHeight = islandHeight
+        self.cornerRadius = cornerRadius
+    }
+
+    public var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, CGFloat> {
+        get {
+            AnimatablePair(AnimatablePair(islandWidth, islandHeight), cornerRadius)
+        }
+        set {
+            islandWidth = newValue.first.first
+            islandHeight = newValue.first.second
+            cornerRadius = newValue.second
+        }
+    }
+
+    public func path(in rect: CGRect) -> Path {
+        let w = min(rect.width, max(0, islandWidth))
+        let h = min(rect.height, max(0, islandHeight))
+        let centered = CGRect(x: rect.midX - w / 2.0, y: rect.minY, width: w, height: h)
+        return RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).path(in: centered)
+    }
+}
+
 /// 屏幕左上角/右上角圆角凹角遮罩形状
 public struct ScreenCornerCutoutShape: Shape {
     public enum Corner: Sendable {

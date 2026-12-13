@@ -144,7 +144,7 @@ public final class NotchPanelController: NSObject {
 
     private func makeSettingsWindow() -> NSWindow {
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 510, height: 386),
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 466),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
@@ -336,7 +336,7 @@ public final class NotchPanelController: NSObject {
             var delay = 0.25
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(delay))
-                delay = 5
+                delay = 15
                 guard !Task.isCancelled, let self else { break }
                 let shouldHide: Bool
                 if self.viewModel.settings.hideInFullscreen && self.viewModel.state != .open {
@@ -370,6 +370,11 @@ public final class NotchPanelController: NSObject {
         viewModel.settings.$enabledTabs.removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.viewModel.syncActiveTabWithEnabledTabs() }
+            .store(in: &cancellables)
+
+        viewModel.settings.$disabledMediaBundleIDs.removeDuplicates().dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.viewModel.mediaEngine.recheckDisabledSources() }
             .store(in: &cancellables)
 
         viewModel.settings.$clipboardMaxItems.removeDuplicates()

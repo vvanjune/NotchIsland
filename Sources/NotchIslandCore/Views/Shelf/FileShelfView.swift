@@ -43,7 +43,9 @@ public struct FileShelfView: View {
     public var body: some View {
         HStack(spacing: 14) {
             airDropDock
+                .islandReveal(delay: 0.035, offsetX: -10, offsetY: -10, scale: 0.88, duration: 0.25)
             shelfContentArea
+                .islandReveal(delay: 0.06, offsetX: 8, offsetY: -8, scale: 0.92, duration: 0.25)
         }
         .overlay(alignment: .bottom) {
             if let message = shelfManager.failure {
@@ -72,6 +74,7 @@ public struct FileShelfView: View {
                         .symbolEffect(.pulse, value: isAirDropTargeted)
                         .foregroundStyle(isAirDropTargeted ? Color.accentColor : .white.opacity(0.88))
                 }
+                .islandReveal(delay: 0.075, offsetY: -4, scale: 0.74, duration: 0.24)
                 Text(localized("隔空投送", "AirDrop"))
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.8))
@@ -98,13 +101,9 @@ public struct FileShelfView: View {
         .disabled(shelfManager.items.isEmpty)
         .opacity(shelfManager.items.isEmpty ? 0.58 : 1.0)
         .onDrop(of: [.fileURL, .image, .url, .plainText], isTargeted: $isAirDropTargeted) { providers in
-            let accepted = shelfManager.acceptDrop(providers: providers)
-            if accepted {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                    shelfManager.shareViaAirDrop()
-                }
+            shelfManager.acceptDrop(providers: providers) {
+                shelfManager.shareViaAirDrop()
             }
-            return accepted
         }
     }
 
@@ -159,10 +158,11 @@ public struct FileShelfView: View {
 
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: 8) {
-                            ForEach(shelfManager.items) { item in
+                            ForEach(Array(shelfManager.items.enumerated()), id: \.element.id) { index, item in
                                 ShelfItemCard(
                                     item: item,
-                                    thumbnail: shelfManager.thumbnails[item.id],
+                                    shelfManager: shelfManager,
+                                    revealDelay: index < 6 ? (0.07 + Double(index) * 0.025) : nil,
                                     onQuickLook: { ShelfQuickLookCoordinator.shared.present(url: item.fileURL) },
                                     onReveal: { shelfManager.revealInFinder(item: item) },
                                     onCopy: { shelfManager.copyToClipboard(item: item) },
@@ -173,10 +173,10 @@ public struct FileShelfView: View {
                                         }
                                     }
                                 )
-                                .onAppear { shelfManager.generateThumbnail(for: item) }
                             }
                         }
                         .padding(.horizontal, 10)
+                        .padding(.top, 4)
                         .padding(.bottom, 6)
                     }
                 }
@@ -191,14 +191,38 @@ public struct FileShelfView: View {
 
 private struct ShelfItemCard: View {
     let item: ShelfItem
-    let thumbnail: NSImage?
+    let shelfManager: FileShelfManager
+    let revealDelay: Double?
     let onQuickLook: () -> Void
     let onReveal: () -> Void
     let onCopy: () -> Void
     let onShare: () -> Void
     let onRemove: () -> Void
 
+    @State private var thumbnail: NSImage?
     @State private var isHovered = false
+    @State private var revealed: Bool
+
+    init(
+        item: ShelfItem,
+        shelfManager: FileShelfManager,
+        revealDelay: Double?,
+        onQuickLook: @escaping () -> Void,
+        onReveal: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onShare: @escaping () -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.item = item
+        self.shelfManager = shelfManager
+        self.revealDelay = revealDelay
+        self.onQuickLook = onQuickLook
+        self.onReveal = onReveal
+        self.onCopy = onCopy
+        self.onShare = onShare
+        self.onRemove = onRemove
+        self._revealed = State(initialValue: revealDelay == nil)
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -263,10 +287,31 @@ private struct ShelfItemCard: View {
                 .transition(.scale.combined(with: .opacity))
             }
         }
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.15)) {
-                isHovered = hovering
+        .frame(width: 84, height: 86)
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .animation(nil, value: isHovered)
+        .instantHover { hovering in
+            isHovered = hovering
+        }
+        .opacity(revealed ? 1.0 : 0.0)
+        .scaleEffect(revealed ? (isHovered ? 1.02 : 1.0) : 0.86)
+        .offset(y: revealed ? 0 : 10)
+        .animation(.easeOut(duration: 0.06), value: isHovered)
+        .task {
+            guard !revealed, let delay = revealDelay else { return }
+            let waitNs = UInt64(max(0.016, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: waitNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(IslandMotion.itemSpring(duration: 0.24)) {
+                revealed = true
             }
+        }
+        .task(id: item.id) {
+            if let fast = shelfManager.cachedThumbnail(for: item) {
+                thumbnail = fast
+                return
+            }
+            thumbnail = await shelfManager.loadThumbnail(for: item)
         }
     }
 

@@ -219,6 +219,10 @@ public enum NowPlayingPayloadMerger {
 
         let isDiff = message.diff ?? false
 
+        let resolvedTitle = payload.title ?? (isDiff ? previous.title : "")
+        let resolvedArtist = payload.artist ?? (isDiff ? previous.artist : "")
+        let resolvedAlbum = payload.album ?? (isDiff ? previous.album : "")
+
         let resolvedBundleID: String = {
             if let parent = payload.parentApplicationBundleIdentifier, !parent.isEmpty {
                 return parent
@@ -226,12 +230,17 @@ public enum NowPlayingPayloadMerger {
             if let bid = payload.bundleIdentifier, !bid.isEmpty {
                 return bid
             }
-            return isDiff ? previous.bundleIdentifier : ""
+            if isDiff {
+                return previous.bundleIdentifier
+            }
+            // 某些全量包会短暂省略 bundleIdentifier，若曲目相同则保留已识别的播放器 ID 防止角标消失
+            if !previous.bundleIdentifier.isEmpty,
+               resolvedTitle == previous.title,
+               resolvedArtist == previous.artist {
+                return previous.bundleIdentifier
+            }
+            return ""
         }()
-
-        let resolvedTitle = payload.title ?? (isDiff ? previous.title : "")
-        let resolvedArtist = payload.artist ?? (isDiff ? previous.artist : "")
-        let resolvedAlbum = payload.album ?? (isDiff ? previous.album : "")
 
         let isSameTrack =
             resolvedBundleID == previous.bundleIdentifier &&

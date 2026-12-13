@@ -16,7 +16,8 @@ public struct MemoView: View {
     @State private var editingText = ""
     @State private var isEditorFocused = false
     @State private var draggingMemoID: UUID?
-    @State private var dragStartIndex: Int?
+    @State private var dragStartIndex: Int = 0
+    @State private var dragTargetIndex: Int = 0
     @State private var dragVisualOffset: CGFloat = 0
 
     public init(
@@ -60,7 +61,8 @@ public struct MemoView: View {
             commitActiveEdit()
             if draggingMemoID != nil {
                 draggingMemoID = nil
-                dragStartIndex = nil
+                dragStartIndex = 0
+                dragTargetIndex = 0
                 dragVisualOffset = 0
                 onDragReorderingChanged(false)
             }
@@ -112,6 +114,7 @@ public struct MemoView: View {
                     )
             )
             .frame(maxWidth: .infinity)
+            .islandReveal(delay: 0.03, offsetX: -8, offsetY: -6, scale: 0.96, duration: 0.24)
 
             Button(action: submitDraft) {
                 HStack(spacing: 3) {
@@ -130,14 +133,16 @@ public struct MemoView: View {
             }
             .buttonStyle(SpringPressButtonStyle())
             .disabled(!canSubmitDraft)
+            .islandReveal(delay: 0.065, offsetY: -6, scale: 0.84, duration: 0.24)
 
             if !memoManager.items.isEmpty {
                 Text(localized("\(memoManager.items.count) 条", "\(memoManager.items.count)"))
                     .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.38))
+                    .islandReveal(delay: 0.095, offsetX: 6, offsetY: -5, scale: 0.88, duration: 0.23)
 
                 Button {
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                    withAnimation(.spring(duration: 0.22, bounce: 0)) {
                         memoManager.clearUnpinned()
                     }
                 } label: {
@@ -148,6 +153,7 @@ public struct MemoView: View {
                         .background(Circle().fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(SpringPressButtonStyle())
+                .islandReveal(delay: 0.12, offsetX: 8, offsetY: -5, scale: 0.74, duration: 0.24)
                 .help(localized("清空未置顶备忘", "Clear unpinned memos"))
             }
         }
@@ -175,31 +181,35 @@ public struct MemoView: View {
                             .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.75)
                     )
             )
+            .islandReveal(delay: 0.06, offsetY: 8, scale: 0.94, duration: 0.24)
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: Self.cardSpacing) {
-                    ForEach(memoManager.items) { item in
+                    ForEach(Array(memoManager.items.enumerated()), id: \.element.id) { index, item in
                         let isDragging = draggingMemoID == item.id
                         MemoCard(
                             item: item,
                             isJustCopied: memoManager.copiedBannerItemID == item.id,
                             isDragging: isDragging,
+                            isAnyDragging: draggingMemoID != nil,
+                            revealDelay: index < 5 ? (0.06 + Double(index) * 0.028) : nil,
                             onEdit: { beginEditing(item) },
                             onCopy: { memoManager.copyToPasteboard(item: item) },
                             onTogglePin: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                withAnimation(.spring(duration: 0.22, bounce: 0)) {
                                     memoManager.togglePin(id: item.id)
                                 }
                             },
                             onDelete: {
-                                withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                withAnimation(.spring(duration: 0.22, bounce: 0)) {
                                     memoManager.delete(id: item.id)
                                 }
                             }
                         )
-                        .offset(x: isDragging ? dragVisualOffset : 0)
+                        .offset(x: memoOffsetX(for: item.id, at: index))
                         .zIndex(isDragging ? 10 : 0)
-                        .gesture(
+                        .animation(isDragging ? nil : .spring(duration: 0.22, bounce: 0), value: dragTargetIndex)
+                        .simultaneousGesture(
                             DragGesture(minimumDistance: 6, coordinateSpace: .named("memoCardRow"))
                                 .onChanged { value in
                                     handleMemoDragChanged(itemID: item.id, translationX: value.translation.width)
@@ -210,10 +220,12 @@ public struct MemoView: View {
                         )
                     }
                 }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 3)
                 .coordinateSpace(name: "memoCardRow")
-                .padding(.vertical, 2)
             }
-            .frame(height: 92)
+            .frame(height: 94)
+            .padding(.horizontal, -4)
         }
     }
 
@@ -350,44 +362,70 @@ public struct MemoView: View {
         onFocusChanged(false)
     }
 
+    private func memoOffsetX(for itemID: UUID, at index: Int) -> CGFloat {
+        guard let draggingMemoID else { return 0 }
+        if itemID == draggingMemoID {
+            return dragVisualOffset
+        }
+        if dragStartIndex < dragTargetIndex, index > dragStartIndex, index <= dragTargetIndex {
+            return -Self.cardStride
+        }
+        if dragStartIndex > dragTargetIndex, index >= dragTargetIndex, index < dragStartIndex {
+            return Self.cardStride
+        }
+        return 0
+    }
+
     private func handleMemoDragChanged(itemID: UUID, translationX: CGFloat) {
-        guard let currentIndex = memoManager.items.firstIndex(where: { $0.id == itemID }) else { return }
+        let count = memoManager.items.count
+        guard count > 1, let startIdx = memoManager.items.firstIndex(where: { $0.id == itemID }) else { return }
         if draggingMemoID != itemID {
             draggingMemoID = itemID
-            dragStartIndex = currentIndex
+            dragStartIndex = startIdx
+            dragTargetIndex = startIdx
             onDragReorderingChanged(true)
         }
-        guard let startIndex = dragStartIndex else { return }
 
-        var index = currentIndex
-        var offset = translationX - CGFloat(index - startIndex) * Self.cardStride
-        let threshold = Self.cardStride * 0.5
+        let minOffset = -CGFloat(dragStartIndex) * Self.cardStride
+        let maxOffset = CGFloat(count - 1 - dragStartIndex) * Self.cardStride
+        let clamped = min(max(translationX, minOffset), maxOffset)
+        dragVisualOffset = clamped
 
-        if offset > threshold, index + 1 < memoManager.items.count {
-            let targetID = memoManager.items[index + 1].id
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                memoManager.move(id: itemID, to: targetID)
-            }
-            index += 1
-            offset = translationX - CGFloat(index - startIndex) * Self.cardStride
-        } else if offset < -threshold, index - 1 >= 0 {
-            let targetID = memoManager.items[index - 1].id
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                memoManager.move(id: itemID, to: targetID)
-            }
-            index -= 1
-            offset = translationX - CGFloat(index - startIndex) * Self.cardStride
+        let rawTarget = dragStartIndex + Int((clamped / Self.cardStride).rounded())
+        let boundedTarget = min(max(rawTarget, 0), count - 1)
+        if boundedTarget != dragTargetIndex {
+            dragTargetIndex = boundedTarget
         }
-
-        dragVisualOffset = offset
     }
 
     private func endMemoDrag() {
-        withAnimation(.spring(response: 0.22, dampingFraction: 0.86)) {
+        guard let itemID = draggingMemoID else { return }
+        let items = memoManager.items
+
+        if dragTargetIndex != dragStartIndex, dragTargetIndex < items.count {
+            let targetID = items[dragTargetIndex].id
+            let residualOffset = dragVisualOffset - CGFloat(dragTargetIndex - dragStartIndex) * Self.cardStride
+            var noAnim = Transaction()
+            noAnim.disablesAnimations = true
+            withTransaction(noAnim) {
+                memoManager.move(id: itemID, to: targetID)
+                dragStartIndex = dragTargetIndex
+                dragVisualOffset = residualOffset
+            }
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.24, dampingFraction: 0.90)) {
+                    dragVisualOffset = 0
+                    draggingMemoID = nil
+                }
+                onDragReorderingChanged(false)
+            }
+            return
+        }
+
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.90)) {
             dragVisualOffset = 0
             draggingMemoID = nil
         }
-        dragStartIndex = nil
         onDragReorderingChanged(false)
     }
 }
@@ -396,6 +434,8 @@ private struct MemoCard: View {
     let item: MemoItem
     let isJustCopied: Bool
     let isDragging: Bool
+    let isAnyDragging: Bool
+    let revealDelay: Double?
     let onEdit: () -> Void
     let onCopy: () -> Void
     let onTogglePin: () -> Void
@@ -403,6 +443,34 @@ private struct MemoCard: View {
 
     @State private var isHovered = false
     @State private var isPressed = false
+    @State private var revealed: Bool
+
+    init(
+        item: MemoItem,
+        isJustCopied: Bool,
+        isDragging: Bool,
+        isAnyDragging: Bool,
+        revealDelay: Double?,
+        onEdit: @escaping () -> Void,
+        onCopy: @escaping () -> Void,
+        onTogglePin: @escaping () -> Void,
+        onDelete: @escaping () -> Void
+    ) {
+        self.item = item
+        self.isJustCopied = isJustCopied
+        self.isDragging = isDragging
+        self.isAnyDragging = isAnyDragging
+        self.revealDelay = revealDelay
+        self.onEdit = onEdit
+        self.onCopy = onCopy
+        self.onTogglePin = onTogglePin
+        self.onDelete = onDelete
+        self._revealed = State(initialValue: revealDelay == nil)
+    }
+
+    private var activeHover: Bool {
+        isHovered && !isAnyDragging
+    }
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -425,7 +493,7 @@ private struct MemoCard: View {
                             .transition(.opacity.combined(with: .scale))
                     }
                 }
-                .padding(.trailing, (item.isPinned || isHovered) && !isJustCopied ? 52 : 0)
+                .padding(.trailing, isJustCopied ? 0 : (activeHover ? 58 : (item.isPinned ? 22 : 0)))
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.previewTitle)
@@ -456,20 +524,20 @@ private struct MemoCard: View {
             .frame(width: 168, height: 88)
             .background(
                 RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(Color.white.opacity(isHovered ? 0.12 : 0.06))
+                    .fill(Color.white.opacity((activeHover || isDragging) ? 0.12 : 0.06))
                     .overlay(
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
                             .strokeBorder(
                                 isJustCopied
                                     ? Color.green.opacity(0.75)
-                                    : (item.isPinned ? Color.yellow.opacity(0.38) : Color.white.opacity(isHovered ? 0.22 : 0.08)),
+                                    : (item.isPinned ? Color.yellow.opacity(0.38) : Color.white.opacity((activeHover || isDragging) ? 0.22 : 0.08)),
                                 lineWidth: 0.85
                             )
                     )
             )
             .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
             .onTapGesture {
-                withAnimation(.spring(response: 0.18, dampingFraction: 0.65)) {
+                withAnimation(.easeOut(duration: 0.08)) {
                     isPressed = true
                 }
                 Task { @MainActor in
@@ -479,9 +547,9 @@ private struct MemoCard: View {
                 }
             }
 
-            if !isJustCopied && (item.isPinned || isHovered) {
+            if !isJustCopied && (item.isPinned || activeHover) {
                 HStack(spacing: 2) {
-                    if isHovered {
+                    if activeHover {
                         Button(action: onCopy) {
                             Image(systemName: "doc.on.doc")
                                 .font(.system(size: 9.5))
@@ -490,7 +558,6 @@ private struct MemoCard: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(localized("复制", "Copy"))
                     }
 
                     Button(action: onTogglePin) {
@@ -501,9 +568,8 @@ private struct MemoCard: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .help(item.isPinned ? localized("取消置顶", "Unpin") : localized("置顶", "Pin"))
 
-                    if isHovered {
+                    if activeHover {
                         Button(action: onDelete) {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9.5, weight: .bold))
@@ -512,22 +578,33 @@ private struct MemoCard: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .help(localized("删除", "Delete"))
                     }
                 }
                 .padding(.top, 6)
                 .padding(.trailing, 7)
             }
         }
-        .scaleEffect(isDragging ? 1.03 : (isPressed ? 0.95 : 1.0))
-        .shadow(color: isDragging ? .black.opacity(0.45) : .clear, radius: isDragging ? 10 : 0, y: isDragging ? 4 : 0)
-        .animation(.spring(response: 0.22, dampingFraction: 0.84), value: isDragging)
-        .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.14)) {
-                isHovered = hovering
+        .frame(width: 168, height: 88)
+        .contentShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .animation(nil, value: activeHover)
+        .instantHover { hovering in
+            isHovered = hovering
+        }
+        .opacity(revealed ? 1.0 : 0.0)
+        .scaleEffect(revealed ? (isDragging ? 1.03 : (isPressed ? 0.96 : (activeHover ? 1.015 : 1.0))) : 0.88)
+        .offset(y: revealed ? 0 : 12)
+        .animation(.easeOut(duration: 0.06), value: activeHover)
+        .shadow(color: isDragging ? .black.opacity(0.45) : .clear, radius: isDragging ? 8 : 0, y: isDragging ? 3 : 0)
+        .animation(.spring(duration: 0.20, bounce: 0), value: isDragging)
+        .task {
+            guard !revealed, let delay = revealDelay else { return }
+            let waitNs = UInt64(max(0.016, delay) * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: waitNs)
+            guard !Task.isCancelled else { return }
+            withAnimation(IslandMotion.itemSpring(duration: 0.24)) {
+                revealed = true
             }
         }
-        .help(localized("点击编辑，按住拖动可调整顺序", "Click to edit, drag to reorder"))
     }
 
     private func relativeTimeString(from date: Date) -> String {

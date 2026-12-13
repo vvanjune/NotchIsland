@@ -41,7 +41,7 @@ public struct SmoothMarqueeText: View {
         GeometryReader { geo in
             Group {
                 if needsScrolling {
-                    TimelineView(.animation(minimumInterval: nil)) { timeline in
+                    TimelineView(.animation(minimumInterval: 1.0 / 30)) { timeline in
                         let offset = currentOffset(at: timeline.date)
                         HStack(spacing: gap) {
                             singleLabel

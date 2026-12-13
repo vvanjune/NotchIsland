@@ -1,9 +1,14 @@
+import AppKit
 import Foundation
 import SwiftUI
 import ServiceManagement
 
+enum LocalizationCache {
+    nonisolated(unsafe) static var useEnglish: Bool = UserDefaults.standard.bool(forKey: "NotchIsland.useEnglish")
+}
+
 public func localized(_ chinese: @autoclosure () -> String, _ english: @autoclosure () -> String) -> String {
-    UserDefaults.standard.bool(forKey: "NotchIsland.useEnglish") ? english() : chinese()
+    LocalizationCache.useEnglish ? english() : chinese()
 }
 
 public enum NotchState: String, Codable, Sendable {
@@ -88,6 +93,40 @@ public enum NonNotchStyle: String, CaseIterable, Identifiable, Codable, Sendable
         case .floatingPill: return localized("悬浮灵动胶囊", "Floating Pill")
         }
     }
+}
+
+public struct MediaSourceOption: Identifiable, Hashable, Sendable {
+    public let bundleIdentifier: String
+    public let chineseName: String
+    public let englishName: String
+    public let alwaysShow: Bool
+
+    public var id: String { bundleIdentifier.lowercased() }
+
+    public init(bundleIdentifier: String, chineseName: String, englishName: String, alwaysShow: Bool = false) {
+        self.bundleIdentifier = bundleIdentifier
+        self.chineseName = chineseName
+        self.englishName = englishName
+        self.alwaysShow = alwaysShow
+    }
+
+    public var fallbackDisplayName: String {
+        localized(chineseName, englishName)
+    }
+
+    public static let knownSources: [MediaSourceOption] = [
+        MediaSourceOption(bundleIdentifier: "com.apple.Music", chineseName: "Apple Music", englishName: "Apple Music", alwaysShow: true),
+        MediaSourceOption(bundleIdentifier: "com.spotify.client", chineseName: "Spotify", englishName: "Spotify", alwaysShow: true),
+        MediaSourceOption(bundleIdentifier: "com.netease.163music", chineseName: "网易云音乐", englishName: "NetEase Cloud Music", alwaysShow: true),
+        MediaSourceOption(bundleIdentifier: "com.tencent.QQMusicMac", chineseName: "QQ 音乐", englishName: "QQ Music", alwaysShow: true),
+        MediaSourceOption(bundleIdentifier: "com.luna.music", chineseName: "汽水音乐", englishName: "Soda Music"),
+        MediaSourceOption(bundleIdentifier: "com.kugou.mac", chineseName: "酷狗音乐", englishName: "KuGou Music"),
+        MediaSourceOption(bundleIdentifier: "com.apple.Safari", chineseName: "Safari 浏览器", englishName: "Safari"),
+        MediaSourceOption(bundleIdentifier: "com.google.Chrome", chineseName: "Google Chrome", englishName: "Google Chrome"),
+        MediaSourceOption(bundleIdentifier: "com.microsoft.edgemac", chineseName: "Microsoft Edge", englishName: "Microsoft Edge"),
+        MediaSourceOption(bundleIdentifier: "company.thebrowser.Browser", chineseName: "Arc 浏览器", englishName: "Arc"),
+        MediaSourceOption(bundleIdentifier: "org.mozilla.firefox", chineseName: "Firefox", englishName: "Firefox")
+    ]
 }
 
 public struct NotchGeometry: Equatable, Sendable {
@@ -204,6 +243,8 @@ public final class AppSettings: ObservableObject {
         static let preferredDisplayUUID = "NotchIsland.preferredDisplayUUID"
         static let tabOrder = "NotchIsland.tabOrder"
         static let enabledTabs = "NotchIsland.enabledTabs"
+        static let disabledMediaBundleIDs = "NotchIsland.disabledMediaBundleIDs"
+        static let observedMediaBundleIDs = "NotchIsland.observedMediaBundleIDs"
     }
 
     @Published public var visualTheme: IslandVisualTheme {
@@ -243,7 +284,12 @@ public final class AppSettings: ObservableObject {
     }
 
     @Published public var useEnglish: Bool {
-        didSet { defaults.set(useEnglish, forKey: "NotchIsland.useEnglish") }
+        didSet {
+            if defaults === UserDefaults.standard {
+                LocalizationCache.useEnglish = useEnglish
+            }
+            defaults.set(useEnglish, forKey: "NotchIsland.useEnglish")
+        }
     }
 
     @Published public var artworkTinting: Bool {
@@ -286,6 +332,8 @@ public final class AppSettings: ObservableObject {
 
     @Published public private(set) var tabOrder: [NotchTab]
     @Published public private(set) var enabledTabs: Set<NotchTab>
+    @Published public private(set) var disabledMediaBundleIDs: Set<String>
+    @Published public private(set) var observedMediaBundleIDs: [String]
 
     /// 按用户自定义顺序排列且已启用的刘海功能列表（始终保持 1...maxEnabledTabs 个）
     public var visibleTabs: [NotchTab] {
@@ -336,6 +384,10 @@ public final class AppSettings: ObservableObject {
         } else {
             self.enabledTabs = NotchTab.defaultEnabled
         }
+
+        let savedDisabled = defaults.stringArray(forKey: Keys.disabledMediaBundleIDs) ?? []
+        self.disabledMediaBundleIDs = Set(savedDisabled.map { $0.lowercased() })
+        self.observedMediaBundleIDs = defaults.stringArray(forKey: Keys.observedMediaBundleIDs) ?? []
     }
 
     public func isTabEnabled(_ tab: NotchTab) -> Bool {
@@ -390,6 +442,100 @@ public final class AppSettings: ObservableObject {
         tabOrder = NotchTab.defaultOrder
         enabledTabs = NotchTab.defaultEnabled
         persistTabConfiguration()
+    }
+
+    // MARK: - 媒体播放软件白名单过滤
+
+    public func isMediaAppEnabled(_ bundleIdentifier: String) -> Bool {
+        let normalized = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return true }
+        return !disabledMediaBundleIDs.contains(normalized)
+    }
+
+    public func setMediaApp(_ bundleIdentifier: String, enabled: Bool) {
+        let normalized = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !normalized.isEmpty else { return }
+        if enabled {
+            guard disabledMediaBundleIDs.contains(normalized) else { return }
+            disabledMediaBundleIDs.remove(normalized)
+        } else {
+            guard !disabledMediaBundleIDs.contains(normalized) else { return }
+            disabledMediaBundleIDs.insert(normalized)
+        }
+        defaults.set(Array(disabledMediaBundleIDs).sorted(), forKey: Keys.disabledMediaBundleIDs)
+    }
+
+    public func registerObservedMediaApp(_ bundleIdentifier: String) {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let lower = trimmed.lowercased()
+        if observedMediaBundleIDs.contains(where: { $0.lowercased() == lower }) {
+            return
+        }
+        observedMediaBundleIDs.append(trimmed)
+        defaults.set(observedMediaBundleIDs, forKey: Keys.observedMediaBundleIDs)
+    }
+
+    public func resetMediaSources() {
+        guard !disabledMediaBundleIDs.isEmpty else { return }
+        disabledMediaBundleIDs.removeAll()
+        defaults.set([], forKey: Keys.disabledMediaBundleIDs)
+    }
+
+    public struct ResolvedAppInfo {
+        public let url: URL?
+        public let displayName: String?
+        public let icon: NSImage?
+    }
+
+    private static var appInfoCache: [String: ResolvedAppInfo] = [:]
+
+    public static func resolvedAppInfo(for bundleIdentifier: String) -> ResolvedAppInfo {
+        let key = bundleIdentifier.lowercased()
+        if let cached = appInfoCache[key] {
+            return cached
+        }
+        guard !bundleIdentifier.isEmpty,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+            let empty = ResolvedAppInfo(url: nil, displayName: nil, icon: nil)
+            appInfoCache[key] = empty
+            return empty
+        }
+        let name = FileManager.default.displayName(atPath: url.path).replacingOccurrences(of: ".app", with: "")
+        let icon = NSWorkspace.shared.icon(forFile: url.path)
+        let info = ResolvedAppInfo(url: url, displayName: name, icon: icon)
+        appInfoCache[key] = info
+        return info
+    }
+
+    public var availableMediaSources: [MediaSourceOption] {
+        var result: [MediaSourceOption] = []
+        var seen = Set<String>()
+
+        for source in MediaSourceOption.knownSources {
+            let key = source.bundleIdentifier.lowercased()
+            let installed = Self.resolvedAppInfo(for: source.bundleIdentifier).url != nil
+            let observed = observedMediaBundleIDs.contains(where: { $0.lowercased() == key })
+            let disabled = disabledMediaBundleIDs.contains(key)
+            if source.alwaysShow || installed || observed || disabled {
+                if seen.insert(key).inserted {
+                    result.append(source)
+                }
+            }
+        }
+
+        for bid in observedMediaBundleIDs {
+            let key = bid.lowercased()
+            guard seen.insert(key).inserted else { continue }
+            let displayName = Self.resolvedAppInfo(for: bid).displayName ?? bid
+            result.append(MediaSourceOption(bundleIdentifier: bid, chineseName: displayName, englishName: displayName))
+        }
+
+        return result
+    }
+
+    public static func resolveAppDisplayName(for bundleIdentifier: String) -> String? {
+        resolvedAppInfo(for: bundleIdentifier).displayName
     }
 
     private func persistTabConfiguration() {

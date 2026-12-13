@@ -7,7 +7,7 @@ enum MainThreadMonitor {
         Task.detached(priority: .utility) {
             let log = Logger(subsystem: "NotchIsland", category: "responsiveness")
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: .seconds(15))
                 guard !Task.isCancelled else { break }
                 let start = DispatchTime.now()
                 let deadline = Task {

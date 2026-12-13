@@ -36,6 +36,7 @@ public enum OSAScriptRunner {
 @MainActor
 public final class NativePlayerControllers {
     public var onSnapshotUpdate: ((TrackSnapshot) -> Void)?
+    public var isSourceEnabled: ((String) -> Bool)?
 
     private var musicObserver: NSObjectProtocol?
     private var spotifyObserver: NSObjectProtocol?
@@ -44,11 +45,17 @@ public final class NativePlayerControllers {
     private var lastSpotifyArtworkURL: String?
     private var lastSpotifyArtworkData: Data?
     private var lastSpotifyTrackKey: String?
+    private var lastAppleMusicTrackKey: String?
+    private var lastAppleMusicArtworkData: Data?
 
     private let musicBundleID = "com.apple.Music"
     private let spotifyBundleID = "com.spotify.client"
 
     public init() {}
+
+    private func isEnabled(_ bundleID: String) -> Bool {
+        isSourceEnabled?(bundleID) ?? true
+    }
 
     public func start() {
         stop()
@@ -81,8 +88,9 @@ public final class NativePlayerControllers {
         calibrationTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let running = self.isAppRunning(self.musicBundleID) || self.isAppRunning(self.spotifyBundleID)
-                try? await Task.sleep(for: .seconds(running ? 3.5 : 12))
+                let running = (self.isEnabled(self.musicBundleID) && self.isAppRunning(self.musicBundleID)) ||
+                              (self.isEnabled(self.spotifyBundleID) && self.isAppRunning(self.spotifyBundleID))
+                try? await Task.sleep(for: .seconds(running ? 6.0 : 15.0))
                 guard !Task.isCancelled else { break }
                 await self.pollAnyRunningPlayer()
             }
@@ -110,16 +118,16 @@ public final class NativePlayerControllers {
     }
 
     public func pollAnyRunningPlayer() async {
-        if isAppRunning(musicBundleID) {
+        if isEnabled(musicBundleID) && isAppRunning(musicBundleID) {
             await pollAppleMusicIfRunning()
         }
-        if isAppRunning(spotifyBundleID) {
+        if isEnabled(spotifyBundleID) && isAppRunning(spotifyBundleID) {
             await pollSpotifyIfRunning()
         }
     }
 
     public func pollAppleMusicIfRunning() async {
-        guard isAppRunning(musicBundleID) else { return }
+        guard isEnabled(musicBundleID), isAppRunning(musicBundleID) else { return }
 
         let separator = "\u{001F}"
         let script = """
@@ -177,7 +185,16 @@ public final class NativePlayerControllers {
         let volume = (Double(parts[8]) ?? 50) / 100.0
         let isFav = parts[9].lowercased() == "true"
 
-        let artworkData = await fetchAppleMusicArtworkIfNeeded()
+        let trackKey = "\(musicBundleID)|\(title)|\(artist)|\(album)"
+        let artworkData: Data?
+        if trackKey == lastAppleMusicTrackKey, let cached = lastAppleMusicArtworkData {
+            artworkData = cached
+        } else {
+            let fetched = await fetchAppleMusicArtworkIfNeeded()
+            lastAppleMusicTrackKey = trackKey
+            lastAppleMusicArtworkData = fetched
+            artworkData = fetched
+        }
 
         let snapshot = TrackSnapshot(
             bundleIdentifier: musicBundleID,
@@ -201,7 +218,7 @@ public final class NativePlayerControllers {
     }
 
     private func fetchAppleMusicArtworkIfNeeded() async -> Data? {
-        guard isAppRunning(musicBundleID) else { return nil }
+        guard isEnabled(musicBundleID), isAppRunning(musicBundleID) else { return nil }
         let tempPath = NSTemporaryDirectory() + "notchisland_applemusic_art.dat"
         let script = """
         if application "Music" is running then
@@ -231,7 +248,7 @@ public final class NativePlayerControllers {
     }
 
     public func pollSpotifyIfRunning() async {
-        guard isAppRunning(spotifyBundleID) else { return }
+        guard isEnabled(spotifyBundleID), isAppRunning(spotifyBundleID) else { return }
 
         let separator = "\u{001F}"
         let script = """

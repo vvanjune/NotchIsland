@@ -188,4 +188,43 @@ final class GeometryAndShapeTests: XCTestCase {
         let elapsed = Date().timeIntervalSince(start)
         XCTAssertLessThan(elapsed, 1.0, "切换到剪贴板并完成布局应在极短时间内无阻塞返回")
     }
+
+    @MainActor
+    func testInstantHoverSwitchesImmediatelyBetweenAdjacentCards() {
+        let panel = NotchPanel(contentRect: NSRect(x: 100, y: 100, width: 400, height: 120))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 120))
+        panel.contentView = container
+
+        let cardA = InstantHoverSensorView(frame: NSRect(x: 10, y: 16, width: 168, height: 88))
+        let cardB = InstantHoverSensorView(frame: NSRect(x: 188, y: 16, width: 168, height: 88))
+
+        var events: [String] = []
+        cardA.onHoverChanged = { events.append($0 ? "A:on" : "A:off") }
+        cardB.onHoverChanged = { events.append($0 ? "B:on" : "B:off") }
+
+        container.addSubview(cardA)
+        container.addSubview(cardB)
+        panel.orderFrontRegardless()
+        defer { panel.close() }
+
+        // 命中卡片 A
+        InstantHoverHub.shared.evaluate(at: NSPoint(x: 100 + 80, y: 100 + 50), checkWindowOcclusion: false)
+        XCTAssertTrue(cardA.isCurrentlyHovered)
+        XCTAssertFalse(cardB.isCurrentlyHovered)
+
+        // 直接跨到卡片 B：必须在同一轮评估内先灭 A 再亮 B
+        events.removeAll()
+        InstantHoverHub.shared.evaluate(at: NSPoint(x: 100 + 240, y: 100 + 50), checkWindowOcclusion: false)
+        XCTAssertFalse(cardA.isCurrentlyHovered)
+        XCTAssertTrue(cardB.isCurrentlyHovered)
+        XCTAssertEqual(events, ["A:off", "B:on"])
+
+        // 移出窗口外：立即熄灭
+        InstantHoverHub.shared.evaluate(at: NSPoint(x: 10, y: 10), checkWindowOcclusion: false)
+        XCTAssertFalse(cardA.isCurrentlyHovered)
+        XCTAssertFalse(cardB.isCurrentlyHovered)
+
+        // 确认 hitTest 完全透明穿透
+        XCTAssertNil(cardA.hitTest(NSPoint(x: 20, y: 20)))
+    }
 }

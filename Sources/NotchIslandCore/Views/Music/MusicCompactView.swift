@@ -58,6 +58,7 @@ public struct MusicCompactView: View {
             // 左翼：左边距 margin+1，专辑右边距严格等于底部黑边 margin（贴合物理刘海左边缘）
             HStack(spacing: 6) {
                 artworkThumbnail
+                    .islandReveal(delay: 0.06, offsetX: 10, offsetY: 0, scale: 0.68, duration: 0.24)
 
                 if engine.sneakPeekVisible {
                     Text(engine.snapshot.title)
@@ -95,7 +96,7 @@ public struct MusicCompactView: View {
                     barCount: 5, compact: true
                 )
                 .frame(width: iconEdge, height: max(13, iconEdge - 6))
-                .matchedGeometryEffect(id: "spectrumAnchor", in: albumArtNamespace)
+                .islandReveal(delay: 0.08, offsetX: -10, offsetY: 0, scale: 0.68, duration: 0.24)
             }
             .padding(.leading, margin)
             .padding(.trailing, margin + 1)
@@ -123,6 +124,5 @@ public struct MusicCompactView: View {
         }
         .frame(width: iconEdge, height: iconEdge)
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .matchedGeometryEffect(id: "albumArt", in: albumArtNamespace)
     }
 }

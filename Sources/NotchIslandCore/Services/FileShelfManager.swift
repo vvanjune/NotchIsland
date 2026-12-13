@@ -8,8 +8,13 @@ public final class FileShelfManager: ObservableObject {
     public static let shared = FileShelfManager()
 
     @Published public private(set) var items: [ShelfItem] = []
-    @Published public private(set) var thumbnails: [UUID: NSImage] = [:]
     @Published public var isInteractionLocked = false
+
+    private let thumbnailCache: NSCache<NSUUID, NSImage> = {
+        let cache = NSCache<NSUUID, NSImage>()
+        cache.countLimit = 80
+        return cache
+    }()
 
     private let writer: SnapshotWriter<[ShelfItem]>
     private var generation = 0
@@ -133,12 +138,14 @@ public final class FileShelfManager: ObservableObject {
         }
     }
 
-    public func acceptDrop(providers: [NSItemProvider]) -> Bool {
+    public func acceptDrop(providers: [NSItemProvider], onComplete: (@MainActor () -> Void)? = nil) -> Bool {
         guard !providers.isEmpty else { return false }
 
         let epoch = generation
+        let group = DispatchGroup()
         for provider in providers {
             if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
                 provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
                     let url: URL?
                     if let data = item as? Data {
@@ -150,23 +157,23 @@ public final class FileShelfManager: ObservableObject {
                     } else {
                         url = nil
                     }
-                    if let url {
-                        Task { @MainActor in
-                            guard self?.generation == epoch else { return }
-                            await self?.addFiles(urls: [url])
-                        }
+                    Task { @MainActor in
+                        defer { group.leave() }
+                        guard let url, self?.generation == epoch else { return }
+                        await self?.addFiles(urls: [url])
                     }
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                group.enter()
                 provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { [weak self] data, _ in
-                    if let data {
-                        Task { @MainActor in
-                            guard self?.generation == epoch else { return }
-                            await self?.addImageData(data)
-                        }
+                    Task { @MainActor in
+                        defer { group.leave() }
+                        guard let data, self?.generation == epoch else { return }
+                        await self?.addImageData(data)
                     }
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) {
+                group.enter()
                 provider.loadItem(forTypeIdentifier: UTType.url.identifier, options: nil) { [weak self] item, _ in
                     let str: String?
                     if let url = item as? URL {
@@ -176,21 +183,29 @@ public final class FileShelfManager: ObservableObject {
                     } else {
                         str = item as? String
                     }
-                    if let str {
-                        Task { @MainActor in
-                            guard self?.generation == epoch else { return }
-                            await self?.addText(str)
-                        }
+                    Task { @MainActor in
+                        defer { group.leave() }
+                        guard let str, self?.generation == epoch else { return }
+                        await self?.addText(str)
                     }
                 }
             } else if provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) {
+                group.enter()
                 provider.loadObject(ofClass: NSString.self) { [weak self] object, _ in
-                    if let str = object as? String {
-                        Task { @MainActor in
-                            guard self?.generation == epoch else { return }
-                            await self?.addText(str)
-                        }
+                    let str = object as? String
+                    Task { @MainActor in
+                        defer { group.leave() }
+                        guard let str, self?.generation == epoch else { return }
+                        await self?.addText(str)
                     }
+                }
+            }
+        }
+        if let onComplete {
+            group.notify(queue: .main) {
+                Task { @MainActor in
+                    guard self.generation == epoch else { return }
+                    onComplete()
                 }
             }
         }
@@ -200,7 +215,7 @@ public final class FileShelfManager: ObservableObject {
     public func remove(id: UUID) {
         guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
         let removed = items.remove(at: idx)
-        thumbnails.removeValue(forKey: id)
+        thumbnailCache.removeObject(forKey: id as NSUUID)
         if !items.contains(where: { $0.filePath == removed.filePath }) { retire(removed) }
         saveToDisk()
     }
@@ -219,7 +234,7 @@ public final class FileShelfManager: ObservableObject {
             retire(item)
         }
         items.removeAll()
-        thumbnails.removeAll()
+        thumbnailCache.removeAllObjects()
         saveToDisk()
     }
 
@@ -229,8 +244,9 @@ public final class FileShelfManager: ObservableObject {
         }.value
         let valid = items.filter { !missing.contains($0.id) }
         if valid.count != items.count {
-            let validIDs = Set(valid.map(\.id))
-            thumbnails = thumbnails.filter { validIDs.contains($0.key) }
+            for id in missing {
+                thumbnailCache.removeObject(forKey: id as NSUUID)
+            }
             items = valid
             saveToDisk()
         }
@@ -285,27 +301,35 @@ public final class FileShelfManager: ObservableObject {
 
     private func saveToDisk() { writer.save(items) }
 
-    func generateThumbnail(for item: ShelfItem) {
-        guard thumbnails[item.id] == nil else { return }
+    public func cachedThumbnail(for item: ShelfItem) -> NSImage? {
+        thumbnailCache.object(forKey: item.id as NSUUID)
+    }
+
+    public func loadThumbnail(for item: ShelfItem) async -> NSImage? {
+        if let cached = thumbnailCache.object(forKey: item.id as NSUUID) {
+            return cached
+        }
         let itemID = item.id
         let url = item.fileURL
-        if thumbnails.count >= 80, let key = thumbnails.keys.first { thumbnails[key] = nil }
-        thumbnails[itemID] = NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
-
+        let fallback = NSWorkspace.shared.icon(for: UTType(filenameExtension: url.pathExtension) ?? .data)
         let request = QLThumbnailGenerator.Request(
             fileAt: url,
             size: CGSize(width: 96, height: 96),
             scale: 2.0,
             representationTypes: .thumbnail
         )
-        QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { [weak self] rep, _ in
-            guard let cgImage = rep?.cgImage else { return }
-            let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            Task { @MainActor in
-                guard self?.thumbnails[itemID] != nil else { return }
-                self?.thumbnails[itemID] = image
+        let generated: NSImage? = await withCheckedContinuation { continuation in
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { rep, _ in
+                if let cgImage = rep?.cgImage {
+                    continuation.resume(returning: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
+                } else {
+                    continuation.resume(returning: nil)
+                }
             }
         }
+        let finalImage = generated ?? fallback
+        thumbnailCache.setObject(finalImage, forKey: itemID as NSUUID)
+        return finalImage
     }
 
     nonisolated private static func fileSize(at url: URL) -> Int64 {
@@ -318,9 +342,13 @@ public final class FileShelfManager: ObservableObject {
         return type.conforms(to: .image)
     }
 
-    private static func timestampFilename() -> String {
+    private static let filenameDateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HHmmss-SSS"
-        return formatter.string(from: Date()) + "-" + UUID().uuidString
+        return formatter
+    }()
+
+    private static func timestampFilename() -> String {
+        filenameDateFormatter.string(from: Date()) + "-" + UUID().uuidString
     }
 }

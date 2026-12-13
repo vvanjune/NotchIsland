@@ -15,6 +15,7 @@ public final class UnifiedMediaEngine: ObservableObject {
     @Published public private(set) var sneakPeekText = ""
     @Published public var isExpandedOpen = false
 
+    private let settings: AppSettings
     private let mediaRemoteClient = MediaRemoteAdapterClient()
     private let nativeControllers = NativePlayerControllers()
 
@@ -30,7 +31,11 @@ public final class UnifiedMediaEngine: ObservableObject {
     private var lastMediaRemoteEventAt: Date = .distantPast
     private var optimisticSeek: (position: TimeInterval, setAt: Date, until: Date)?
 
-    public init() {
+    public init(settings: AppSettings = .shared) {
+        self.settings = settings
+        nativeControllers.isSourceEnabled = { [weak self] bundleID in
+            self?.settings.isMediaAppEnabled(bundleID) ?? true
+        }
         nativeControllers.onSnapshotUpdate = { [weak self] nativeSnapshot in
             self?.handleNativeSnapshot(nativeSnapshot)
         }
@@ -231,6 +236,38 @@ public final class UnifiedMediaEngine: ObservableObject {
         }
     }
 
+    public func recheckDisabledSources() {
+        if !lastMediaRemoteSnapshot.bundleIdentifier.isEmpty,
+           !settings.isMediaAppEnabled(lastMediaRemoteSnapshot.bundleIdentifier) {
+            lastMediaRemoteSnapshot = TrackSnapshot()
+        }
+        if !snapshot.bundleIdentifier.isEmpty,
+           !settings.isMediaAppEnabled(snapshot.bundleIdentifier) {
+            clearActiveTrack()
+            return
+        }
+        Task {
+            await nativeControllers.pollAnyRunningPlayer()
+        }
+    }
+
+    public func clearActiveTrack() {
+        artworkTask?.cancel()
+        artworkGraceTask?.cancel()
+        idleDebounceTask?.cancel()
+        sneakPeekTask?.cancel()
+        artworkGeneration &+= 1
+        lastProcessedArtworkDigest = nil
+        optimisticSeek = nil
+        snapshot = TrackSnapshot()
+        albumArt = nil
+        isUsingAppIconFallback = false
+        accentColor = .white
+        isPlayerIdle = true
+        sneakPeekVisible = false
+        sneakPeekText = ""
+    }
+
     // MARK: - 内部状态融合
 
     private func startMediaRemoteStream() {
@@ -244,8 +281,20 @@ public final class UnifiedMediaEngine: ObservableObject {
         }
     }
 
-    private func handleMediaRemoteMessage(_ message: NowPlayingAdapterMessage) {
+    public func handleMediaRemoteMessage(_ message: NowPlayingAdapterMessage) {
         let merged = NowPlayingPayloadMerger.merge(previous: lastMediaRemoteSnapshot, message: message, now: Date())
+
+        if !merged.bundleIdentifier.isEmpty {
+            settings.registerObservedMediaApp(merged.bundleIdentifier)
+            if !settings.isMediaAppEnabled(merged.bundleIdentifier) {
+                if !snapshot.bundleIdentifier.isEmpty,
+                   snapshot.bundleIdentifier.caseInsensitiveCompare(merged.bundleIdentifier) == .orderedSame {
+                    clearActiveTrack()
+                }
+                return
+            }
+        }
+
         lastMediaRemoteSnapshot = merged
         lastMediaRemoteEventAt = Date()
 
@@ -258,6 +307,12 @@ public final class UnifiedMediaEngine: ObservableObject {
         }
 
         var enriched = merged
+        if enriched.bundleIdentifier.isEmpty,
+           !snapshot.bundleIdentifier.isEmpty,
+           enriched.title == snapshot.title,
+           enriched.artist == snapshot.artist {
+            enriched.bundleIdentifier = snapshot.bundleIdentifier
+        }
         if enriched.bundleIdentifier == snapshot.bundleIdentifier && enriched.trackKey == snapshot.trackKey {
             enriched.isFavorite = snapshot.isFavorite
             if enriched.volume == 0.5 && snapshot.volume != 0.5 {
@@ -272,7 +327,18 @@ public final class UnifiedMediaEngine: ObservableObject {
         applySnapshot(enriched)
     }
 
-    private func handleNativeSnapshot(_ nativeSnapshot: TrackSnapshot) {
+    public func handleNativeSnapshot(_ nativeSnapshot: TrackSnapshot) {
+        if !nativeSnapshot.bundleIdentifier.isEmpty {
+            settings.registerObservedMediaApp(nativeSnapshot.bundleIdentifier)
+            if !settings.isMediaAppEnabled(nativeSnapshot.bundleIdentifier) {
+                if !snapshot.bundleIdentifier.isEmpty,
+                   snapshot.bundleIdentifier.caseInsensitiveCompare(nativeSnapshot.bundleIdentifier) == .orderedSame {
+                    clearActiveTrack()
+                }
+                return
+            }
+        }
+
         // 如果 MediaRemote 最近 1.5 秒内刚给出同一活跃源的更丰富实时流，仅补充音量/收藏/封面
         let mrRecentlyActive = Date().timeIntervalSince(lastMediaRemoteEventAt) < 1.5
         if mrRecentlyActive,
@@ -320,6 +386,22 @@ public final class UnifiedMediaEngine: ObservableObject {
             optimisticSeek = nil
         }
 
+        let estimatedNow = estimatedPosition(at: finalSnapshot.snapshotDate)
+        let isRedundant = !trackChanged &&
+            !playStateChanged &&
+            oldSnapshot.bundleIdentifier == finalSnapshot.bundleIdentifier &&
+            oldSnapshot.duration == finalSnapshot.duration &&
+            oldSnapshot.isShuffled == finalSnapshot.isShuffled &&
+            oldSnapshot.repeatMode == finalSnapshot.repeatMode &&
+            oldSnapshot.isFavorite == finalSnapshot.isFavorite &&
+            abs(oldSnapshot.volume - finalSnapshot.volume) < 0.005 &&
+            oldSnapshot.artworkDigest == finalSnapshot.artworkDigest &&
+            abs(finalSnapshot.elapsedTime - estimatedNow) < 0.8
+
+        if isRedundant {
+            return
+        }
+
         snapshot = finalSnapshot
 
         if finalSnapshot.isPlaying {
@@ -348,6 +430,9 @@ public final class UnifiedMediaEngine: ObservableObject {
     private func updateArtworkIfNeeded(from snap: TrackSnapshot, trackChanged: Bool) {
         if let data = snap.artworkData, let digest = snap.artworkDigest {
             if digest == lastProcessedArtworkDigest && albumArt != nil {
+                if isUsingAppIconFallback {
+                    isUsingAppIconFallback = false
+                }
                 return
             }
 
@@ -427,11 +512,79 @@ public final class UnifiedMediaEngine: ObservableObject {
         }
     }
 
-    private static func appIcon(for bundleIdentifier: String) -> NSImage? {
-        guard !bundleIdentifier.isEmpty,
-              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
-            return nil
+    public static func normalizedPlayerBundleID(for bundleIdentifier: String) -> String {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+
+        let lower = trimmed.lowercased()
+        if lower.hasPrefix("com.apple.webkit") {
+            return "com.apple.Safari"
         }
-        return NSWorkspace.shared.icon(forFile: url.path)
+
+        let helperSuffixes = [".helper", ".renderer", ".gpu", ".plugin", ".service", ".webcontent", ".xpc"]
+        var candidate = trimmed
+        for suffix in helperSuffixes {
+            if candidate.lowercased().hasSuffix(suffix) {
+                candidate = String(candidate.dropLast(suffix.count))
+                break
+            }
+        }
+        return candidate
+    }
+
+    public static func resolvePlayerAppIcon(for bundleIdentifier: String) -> NSImage? {
+        let trimmed = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let normalized = normalizedPlayerBundleID(for: trimmed)
+        let candidates = normalized == trimmed ? [trimmed] : [trimmed, normalized]
+
+        for bid in candidates {
+            // 1. 直接按 Bundle ID 查询已安装应用
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bid) {
+                return NSWorkspace.shared.icon(forFile: url.path)
+            }
+            // 2. 查询正在运行的同 Bundle ID 进程图标
+            if let runningIcon = NSRunningApplication.runningApplications(withBundleIdentifier: bid).first?.icon {
+                return runningIcon
+            }
+        }
+
+        // 3. 系统常见播放器路径兜底（防 LaunchServices 偶发查不到）
+        let knownPaths: [String: [String]] = [
+            "com.apple.Music": ["/System/Applications/Music.app"],
+            "com.apple.Safari": ["/System/Cryptexes/App/System/Applications/Safari.app", "/Applications/Safari.app"],
+            "com.spotify.client": ["/Applications/Spotify.app"],
+            "com.netease.163music": ["/Applications/NeteaseMusic.app"],
+            "com.tencent.QQMusicMac": ["/Applications/QQMusic.app"]
+        ]
+        if let paths = knownPaths[normalized] {
+            for path in paths where FileManager.default.fileExists(atPath: path) {
+                return NSWorkspace.shared.icon(forFile: path)
+            }
+        }
+
+        // 4. 按反向域名前缀匹配正在运行的宿主 App（如 com.netease.163music.* -> com.netease.163music）
+        let parts = normalized.split(separator: ".")
+        if parts.count >= 3 {
+            let prefix = parts.prefix(3).joined(separator: ".").lowercased()
+            if let matchedApp = NSWorkspace.shared.runningApplications.first(where: { app in
+                guard let bid = app.bundleIdentifier?.lowercased(), app.activationPolicy == .regular else { return false }
+                return bid == prefix || bid.hasPrefix(prefix + ".")
+            }) {
+                if let bundleURL = matchedApp.bundleURL {
+                    return NSWorkspace.shared.icon(forFile: bundleURL.path)
+                }
+                if let icon = matchedApp.icon {
+                    return icon
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private static func appIcon(for bundleIdentifier: String) -> NSImage? {
+        resolvePlayerAppIcon(for: bundleIdentifier)
     }
 }

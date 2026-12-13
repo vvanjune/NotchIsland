@@ -11,7 +11,7 @@ public struct AudioSpectrumCanvas: View {
     private static let freqMultipliers: [Double] = [3.6, 5.1, 4.3, 5.7, 3.9]
 
     public init(isPlaying: Bool, tintColor: Color, barCount: Int = 5, compact: Bool = false) {
-        frameInterval = compact ? 1.0 / 24 : 1.0 / 60
+        frameInterval = compact ? 1.0 / 15 : 1.0 / 30
         self.isPlaying = isPlaying
         self.tintColor = tintColor
         self.barCount = barCount

@@ -20,34 +20,54 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        TabView {
-            modulesTab
-                .tabItem {
-                    Label(localized("功能模块", "Modules"), systemImage: "square.grid.2x2")
-                }
+        VStack(spacing: 0) {
+            TabView {
+                modulesTab
+                    .tabItem {
+                        Label(localized("功能模块", "Modules"), systemImage: "square.grid.2x2")
+                    }
 
-            appearanceTab
-                .tabItem {
-                    Label(localized("视觉美化", "Appearance"), systemImage: "sparkles")
-                }
+                appearanceTab
+                    .tabItem {
+                        Label(localized("视觉美化", "Appearance"), systemImage: "sparkles")
+                    }
 
-            musicTab
-                .tabItem {
-                    Label(localized("音乐灵动岛", "Music"), systemImage: "music.note")
-                }
+                musicTab
+                    .tabItem {
+                        Label(localized("音乐灵动岛", "Music"), systemImage: "music.note")
+                    }
 
-            productivityTab
-                .tabItem {
-                    Label(localized("工具数据", "Data"), systemImage: "tray.full.fill")
-                }
+                productivityTab
+                    .tabItem {
+                        Label(localized("工具数据", "Data"), systemImage: "tray.full.fill")
+                    }
 
-            generalTab
-                .tabItem {
-                    Label(localized("通用", "General"), systemImage: "gearshape")
+                generalTab
+                    .tabItem {
+                        Label(localized("通用", "General"), systemImage: "gearshape")
+                    }
+            }
+            .padding(.top, 8)
+
+            Divider()
+
+            HStack {
+                Text(localized("NotchIsland 灵动岛", "NotchIsland"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    NSApplication.shared.terminate(nil)
+                } label: {
+                    Label(localized("退出 NotchIsland", "Quit NotchIsland"), systemImage: "power")
                 }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
         }
-        .frame(width: 510, height: 370)
-        .padding(.vertical, 8)
+        .frame(width: 520, height: 450)
     }
 
     private var modulesTab: some View {
@@ -210,17 +230,78 @@ public struct SettingsView: View {
 
     private var musicTab: some View {
         Form {
-            Toggle(localized("切歌时顶部平滑微提示 (Sneak Peek)", "Show a preview when the track changes"), isOn: $settings.sneakPeekOnTrackChange)
-            Toggle(localized("频谱条跟随封面主题色", "Match spectrum to artwork"), isOn: $settings.coloredSpectrum)
-            Toggle(localized("标题与进度条融合封面主色调", "Tint title and progress bar with artwork colors"), isOn: $settings.artworkTinting)
+            Section(localized("显示与动效", "Display & Motion")) {
+                Toggle(localized("切歌时顶部平滑微提示 (Sneak Peek)", "Show a preview when the track changes"), isOn: $settings.sneakPeekOnTrackChange)
+                Toggle(localized("频谱条跟随封面主题色", "Match spectrum to artwork"), isOn: $settings.coloredSpectrum)
+                Toggle(localized("标题与进度条融合封面主色调", "Tint title and progress bar with artwork colors"), isOn: $settings.artworkTinting)
+            }
 
-            Section(localized("播放源说明", "Playback sources")) {
-                Text(localized("NotchIsland 内置系统 MediaRemote 流与 Apple Music / Spotify 原生直连双通道，自动校对播放时间轴并防封面错位。", "NotchIsland combines system playback information with Apple Music and Spotify updates to keep artwork and progress in sync."))
+            Section {
+                ForEach(settings.availableMediaSources) { source in
+                    mediaSourceRow(for: source)
+                }
+            } header: {
+                HStack {
+                    Text(localized("允许加载的播放软件", "Allowed Media Apps"))
+                    Spacer()
+                    if !settings.disabledMediaBundleIDs.isEmpty {
+                        Button(localized("全部启用", "Enable All")) {
+                            settings.resetMediaSources()
+                        }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                    }
+                }
+            } footer: {
+                Text(localized("取消勾选后，该软件的播放信息将不会加载到灵动岛（如网易云音乐）。其他使用过的播放器也会在播放后自动出现在列表中。", "Unchecked apps won't be loaded into the notch (e.g. NetEase Cloud Music). Other players will appear here automatically once detected."))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func mediaSourceRow(for source: MediaSourceOption) -> some View {
+        let info = AppSettings.resolvedAppInfo(for: source.bundleIdentifier)
+        let displayName = info.displayName ?? source.fallbackDisplayName
+        let isEnabled = settings.isMediaAppEnabled(source.bundleIdentifier)
+
+        return HStack(spacing: 10) {
+            if let icon = info.icon {
+                Image(nsImage: icon)
+                    .resizable()
+                    .frame(width: 20, height: 20)
+            } else {
+                Image(systemName: "music.note")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 20, height: 20)
+                    .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(0.08)))
+            }
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(displayName)
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundStyle(isEnabled ? .primary : .secondary)
+                if info.url == nil {
+                    Text(localized("未在本机检测到", "Not installed"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
+            Spacer()
+
+            Toggle("", isOn: Binding(
+                get: { settings.isMediaAppEnabled(source.bundleIdentifier) },
+                set: { newValue in
+                    settings.setMediaApp(source.bundleIdentifier, enabled: newValue)
+                }
+            ))
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+        }
+        .padding(.vertical, 1)
     }
 
     private var productivityTab: some View {
